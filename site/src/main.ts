@@ -401,18 +401,66 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
 /* ---------- SCHOOL ---------- */
 const fetchedAt = (meta: Meta): string =>
   new Date(meta.generated_at).toLocaleString('zh-TW', { hour12: false });
+const PUBLIC_DATA_BASE = 'https://scsnake.github.io/school-lunch-watch/data';
 
-function agentPromptBox(subtitle: string, prompt: string): string {
+function agentPromptBox(subtitle: string, oncePrompt: string, monitorPrompt: string): string {
   return `<section>
     <details class="card prompt-box">
       <summary>
-        <span>🤖 給個人 AI 助理的深度調查提示詞（${esc(subtitle)}）</span>
-        <button class="btn sm" type="button" data-copy="${esc(prompt)}">📋 複製提示詞</button>
+        <span>🤖 給個人 AI 助理的調查／監控提示詞（${esc(subtitle)}）</span>
+        <button class="btn sm" type="button" data-copy-active="1" data-copy="${esc(oncePrompt)}">📋 複製目前提示詞</button>
       </summary>
-      <p class="muted">可將下方提示詞貼給你的 AI 助理（如 ChatGPT、Claude、Gemini、Perplexity）進行更深入的網路與官方資料查核：</p>
-      <pre class="prompt-pre">${esc(prompt)}</pre>
+      <div class="ptabs" role="tablist">
+        <button class="ptab active" type="button" data-ptab="once">🔍 單次深度調查</button>
+        <button class="ptab" type="button" data-ptab="monitor">⏰ 每週自動監控（Muse / GrokBot / Claude Duet）</button>
+      </div>
+      <p class="muted pdesc" data-pdesc="once">適合貼給 ChatGPT、Claude、Gemini、Perplexity 做一次性的深度背景查核：</p>
+      <p class="muted pdesc" data-pdesc="monitor" hidden>適合貼給支援雲端排程的 AI 助理（如 Meta Muse、xAI GrokBot、Claude Duet / Cowork），建立每週自動巡檢任務：</p>
+      <pre class="prompt-pre" data-ppre="once">${esc(oncePrompt)}</pre>
+      <pre class="prompt-pre" data-ppre="monitor" hidden>${esc(monitorPrompt)}</pre>
     </details>
   </section>`;
+}
+
+function schoolMonitorPrompt(s: School, meta: Meta): string {
+  const catList = s.caterers.map((c) => `${c.name}${c.fda_id ? `（${c.fda_id}）` : ''}`).join('、') || '尚無資料';
+  return `請幫我建立一個「每週一次」的排程監控任務（例如每週日 20:00 台北時間執行），持續追蹤「${s.name}」（${s.city}${s.district}，${s.level ?? ''}）的營養午餐安全與廠商動態（請使用繁體中文 zh-TW）。
+
+【監控目標與基準資料（基準時間：${fetchedAt(meta)}）】
+- 學校：${s.name}（目前供餐模式：${s.kitchen_mode}）
+- 目前供餐廠商：${catList}
+- 本站公開 JSON 快照：${PUBLIC_DATA_BASE}/schools/${s.school_id}.json
+
+【每次執行請檢查近 7 天的新增變動】
+1. 讀取上方 JSON 快照（或查核教育部 fatraceschool），確認是否有「更換團膳廠商」或「新增食安提醒」。
+2. 搜尋近 7 天新聞與官方公告（doe.gov.taipei、health.gov.taipei、health.ntpc.gov.tw、fda.gov.tw）：上述團膳廠商或該校是否有食安違規、裁罰、扣點、異物、食物中毒或抽驗不合格。
+3. 查核政府電子採購網（pcc.g0v.ronny.tw）是否有該校最新的午餐招標或決標異動。
+
+【輸出與安全規則】
+- 僅回報「近 7 天新增」的事項，每則附日期與原始連結；若無任何變動，只需回覆一行：「本週（YYYY/MM/DD）無新增食安、裁罰或換廠商紀錄」。
+- 若特定官方網站當機或無法存取，請明確回報「來源無法連線」，切勿重複拿舊新聞充當新消息。
+- 唯讀原則：僅整理資訊給我，切勿自動寄信或聯繫學校與廠商。`;
+}
+
+function companyMonitorPrompt(c: Company, meta: Meta): string {
+  const p = c.profile;
+  const ubn = c.ubn ?? p.ubn ?? '無';
+  const roleText = c.roles.map((r) => ROLE_LABEL[r] ?? r).join('／');
+  return `請幫我建立一個「每週一次」的排程監控任務（例如每週日 20:00 台北時間執行），持續追蹤學校營養午餐廠商「${c.name}」（角色：${roleText}；統一編號：${ubn}；食藥署登錄字號：${p.fda_id ?? '無'}）的公開食安與營運風險（請使用繁體中文 zh-TW）。
+
+【監控目標與基準資料（基準時間：${fetchedAt(meta)}）】
+- 經濟部狀態：${p.moea_status ?? '未知'}；雙北供餐／供貨學校數：${c.tp_ntpc_school_count} 所${c.nationwide_school_count != null ? `（全國 ${c.nationwide_school_count} 所）` : ''}
+- 本站公開 JSON 快照：${PUBLIC_DATA_BASE}/companies/${encodeURIComponent(c.key)}.json
+
+【每次執行請檢查近 7 天的新增變動】
+1. 搜尋近 7 天新聞與政府網站（site:gov.tw）：以 "${c.name}" 與統編 ${ubn} 查核食藥署（fda.gov.tw）、臺北市教育局／衛生局（doe.gov.taipei、health.gov.taipei）、新北市衛生局（health.ntpc.gov.tw）是否有新增裁罰、記點、停餐、抽驗不合格、異物或食物中毒事件。
+2. 查核本站 JSON 快照與政府電子採購網（pcc.g0v.ronny.tw）：是否有新決標、停權、評分變動或服務校數大幅異常增減。
+3. 留意外界對其餐具容器、冷鏈儲存、烹調衛生或配送延遲／保溫不足之投訴與稽查新聞。
+
+【輸出與安全規則】
+- 以統一編號（${ubn}）或食藥署登錄字號交叉核對，區分「官方裁罰」與「同名／未核實傳聞」。
+- 僅回報「近 7 天新增」事項並附來源連結；若無變動，只需回覆一行：「本週（YYYY/MM/DD）無新增食安、裁罰或異常變動」。
+- 若官方網站無法連線，請明確標示失敗來源，切勿重播舊消息；僅回報給我，切勿自動聯繫廠商或學校。`;
 }
 
 function schoolPrompt(s: School, meta: Meta): string {
@@ -520,7 +568,7 @@ function schoolView(s: School, meta: Meta): string {
       <div id="live-menu-out"></div>
       ${menus || '<div class="state">無菜單資料</div>'}
     </section>
-    ${agentPromptBox('針對本校午餐與廠商', schoolPrompt(s, meta))}`;
+    ${agentPromptBox('針對本校午餐與廠商', schoolPrompt(s, meta), schoolMonitorPrompt(s, meta))}`;
 }
 
 const FATRACE = 'https://fatraceschool.k12ea.gov.tw';
@@ -580,6 +628,19 @@ function mountLiveMenu(s: School): void {
 }
 
 function bindCopyButtons(): void {
+  document.querySelectorAll<HTMLElement>('.prompt-box').forEach((box) => {
+    const copyBtn = box.querySelector<HTMLButtonElement>('[data-copy-active]');
+    box.querySelectorAll<HTMLButtonElement>('[data-ptab]').forEach((tabBtn) => {
+      tabBtn.onclick = () => {
+        const key = tabBtn.dataset.ptab!;
+        box.querySelectorAll<HTMLButtonElement>('[data-ptab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+        box.querySelectorAll<HTMLElement>('[data-pdesc]').forEach((el) => { el.hidden = el.dataset.pdesc !== key; });
+        box.querySelectorAll<HTMLElement>('[data-ppre]').forEach((el) => { el.hidden = el.dataset.ppre !== key; });
+        const activePre = box.querySelector<HTMLElement>(`[data-ppre="${key}"]`);
+        if (copyBtn && activePre) copyBtn.dataset.copy = activePre.textContent ?? '';
+      };
+    });
+  });
   document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((b) => {
     b.onclick = async (ev) => {
       ev.preventDefault();
@@ -791,7 +852,7 @@ function companyView(c: Company, meta: Meta): string {
       <label>搜尋學校 <input id="sv-q" type="search" placeholder="學校名稱"/></label></div>
       <div id="sv-list" class="list"></div>
     </section>
-    ${agentPromptBox('針對本廠商深度盡職調查', companyPrompt(c, meta))}`;
+    ${agentPromptBox('針對本廠商深度盡職調查', companyPrompt(c, meta), companyMonitorPrompt(c, meta))}`;
 }
 
 function mountLiveOffering(c: Company): void {

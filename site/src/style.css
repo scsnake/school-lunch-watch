@@ -176,3 +176,8 @@ td .bar { display: inline-block; vertical-align: middle; width: 90px; height: 8p
 .src-reasons li { margin: .28rem 0; }
 .prompt-box summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; cursor: pointer; font-weight: 600; }
 .prompt-pre { margin: .6rem 0 0; padding: .85rem; border-radius: 8px; background: #faf6f1; border: 1px solid var(--line); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+
+.ptabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: .7rem 0 .45rem; }
+.ptab { padding: .34rem .75rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--muted); font-size: .84rem; cursor: pointer; }
+.ptab.active { background: #fff7ed; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.pdesc { margin: .25rem 0 0; font-size: .86rem; }
