@@ -182,6 +182,10 @@ td .bar { display: inline-block; vertical-align: middle; width: 90px; height: 8p
 .ptab.active { background: #fff7ed; border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .pdesc { margin: .25rem 0 0; font-size: .86rem; }
 
-.badge.news { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.badge.news { background: #dc2626; color: #fff; border: 1px solid #b91c1c; font-weight: 700; box-shadow: 0 1px 4px rgba(220,38,38,.28); }
+.badge.news-jump { cursor: pointer; font-family: inherit; text-decoration: none; transition: transform .12s, background .15s; }
+.badge.news-jump:hover { background: #b91c1c; color: #fff; text-decoration: none; transform: translateY(-1px); }
+.news-block { scroll-margin-top: 76px; border-radius: 10px; transition: background .3s; }
+.news-block.flash { background: #fef2f2; padding: .5rem .75rem; margin: 0 -.75rem; }
 .quick-hits { margin-bottom: 1.1rem; padding: .85rem 1rem; border-radius: 12px; background: #fff7ed; border: 1px solid #fed7aa; }
 .qh-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; font-size: .92rem; }

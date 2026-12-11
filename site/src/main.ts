@@ -58,8 +58,16 @@ const haccpBadge = (h: boolean | null | undefined): string =>
 const fdaBadge = (id: string | null | undefined): string =>
   id ? '<span class="badge ok">食藥署登錄</span>' : '<span class="badge off">無食藥署登錄</span>';
 const modeBadge = (m: string): string => `<span class="badge mode-${esc(m)}">${esc(m === '未知' ? '尚未取得供餐資料' : m)}</span>`;
-const newsBadge = (n: number | null | undefined): string =>
-  n && n > 0 ? `<span class="badge news" title="Google News 近一年食安／團膳相關新聞">📰 ${n} 則新聞</span>` : '';
+const newsBadge = (n: number | null | undefined, jump?: { href?: string; targetId?: string }): string => {
+  if (!n || n <= 0) return '';
+  if (jump?.targetId) {
+    return `<button type="button" class="badge news news-jump" data-jump="${esc(jump.targetId)}" title="點擊跳至近期相關新聞">📰 ${n} 則相關新聞 ↓</button>`;
+  }
+  if (jump?.href) {
+    return `<a class="badge news news-jump" href="${jump.href}" title="點擊查看近期相關新聞">📰 ${n} 則相關新聞 →</a>`;
+  }
+  return `<span class="badge news" title="Google News 近一年食安／團膳相關新聞">📰 ${n} 則相關新聞</span>`;
+};
 
 const levelBadge = (lv: string | null | undefined): string =>
   lv ? `<span class="badge plain">${esc(lv)}</span>` : '';
@@ -156,7 +164,7 @@ async function route(): Promise<void> {
       const c = await getJSON<Company>(`companies/${encodeURIComponent(r.param!)}.json`).catch(() => null);
       if (token !== navToken) return;
       body = c ? companyView(c, meta) : notFound('找不到這間廠商的資料。');
-      if (c) after = () => mountCompany(c);
+      if (c) after = () => mountCompany(c, r.query.get('section'));
     } else if (r.name === 'about') {
       body = aboutView(meta);
     } else {
@@ -537,7 +545,7 @@ function schoolView(s: School, meta: Meta): string {
       : scorePill(c.score);
     return `<div class="card caterer">
       <div class="caterer-head"><h3>${esc(c.name)}</h3>${badge}</div>
-      <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.has_flags ? '<span class="badge warn">⚠️ 有提醒</span>' : ''}${newsBadge(c.news_count)}</div>
+      <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.has_flags ? '<span class="badge warn">⚠️ 有提醒</span>' : ''}${newsBadge(c.news_count, { href: `#/company/${encodeURIComponent(c.key)}?section=news` })}</div>
       <dl class="kv">
         ${c.kitchen_type_label ? `<dt>廚房類型</dt><dd>${esc(c.kitchen_type_label)}</dd>` : ''}
         ${c.fda_id ? `<dt>食藥署登錄字號</dt><dd>${esc(c.fda_id)}</dd>` : ''}
@@ -839,7 +847,7 @@ function companyView(c: Company, meta: Meta): string {
     <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(c.name)}</span></nav>
     <section class="titlebar">
       <h1>${esc(c.name)}</h1>
-      <div>${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count)}</div>
+      <div>${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp || c.hygiene?.haccp_factory?.matched || c.hygiene?.haccp_cert?.matched) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count, { targetId: 'news-section' })}</div>
       <dl class="kv wide">
         ${kv('統一編號', c.ubn ?? p.ubn)}${kv('食藥署登錄字號', p.fda_id)}${kv('經濟部登記狀態', p.moea_status)}
         ${kv('資本額', p.capital ? `新臺幣 ${p.capital} 元` : null)}${kv('登記地址', trimAddr(p.address))}${kv('負責人', p.representative)}
@@ -860,13 +868,13 @@ function companyView(c: Company, meta: Meta): string {
       ${manualVerify}
       ${shared}
       <h3>食安／違規／抽驗紀錄</h3>${recs}
-      ${c.roles.includes('caterer') ? `<h3>📰 近期食安／團膳相關新聞（近一年，Google News 自動檢索）</h3>
+      ${c.roles.includes('caterer') ? `<div id="news-section" class="news-block"><h3>📰 近期食安／團膳相關新聞（近一年，Google News 自動檢索）</h3>
       ${c.news?.length
         ? `<p class="muted">以下為依廠商簡稱與食安／團膳關鍵字自動檢索之近一年新聞（可能含已改善或澄清報導），僅供家長查證參考，不列入機械評分扣分：</p>
           <ul class="timeline">${c.news.map((n) => `<li>
-            <div><b>${esc(n.date ?? '日期未知')}</b> <span class="badge news">${esc(n.source)}</span></div>
+            <div><b>${esc(n.date ?? '日期未知')}</b> <span class="badge plain">${esc(n.source)}</span></div>
             <div>${ext(n.url, n.title)}</div></li>`).join('')}</ul>`
-        : '<p class="muted">近一年 Google News 自動檢索未找到標題含本廠商簡稱之食安／團膳相關新聞（仍建議使用上方手動查證連結確認）。</p>'}` : ''}
+        : '<p class="muted">近一年 Google News 自動檢索未找到標題含本廠商簡稱之食安／團膳相關新聞（仍建議使用上方手動查證連結確認）。</p>'}</div>` : ''}
       <h3>政府午餐標案（政府電子採購網）</h3>${tenders}
     </section>
 
@@ -910,9 +918,24 @@ function mountLiveOffering(c: Company): void {
   };
 }
 
-function mountCompany(c: Company): void {
+function mountCompany(c: Company, section?: string | null): void {
   mountLiveOffering(c);
   bindCopyButtons();
+  const scrollToNews = () => {
+    const el = document.getElementById('news-section');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 1600);
+  };
+  document.querySelectorAll<HTMLElement>('[data-jump]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.jump;
+      if (id === 'news-section') scrollToNews();
+      else if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  if (section === 'news') setTimeout(scrollToNews, 80);
   const cityEl = document.getElementById('sv-city') as HTMLSelectElement;
   const lvEl = document.getElementById('sv-level') as HTMLSelectElement;
   const qEl = document.getElementById('sv-q') as HTMLInputElement;
