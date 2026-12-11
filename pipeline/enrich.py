@@ -1,8 +1,12 @@
 """Best-effort vendor enrichment: g0v company registry and g0v PCC tender awards."""
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
+import re
 import time
 from datetime import date, timedelta
+from urllib.parse import quote_plus
+import xml.etree.ElementTree as ET
 
 from .http import FetchError, Fetcher
 from .util import iso, norm_address, norm_name, parse_date
@@ -126,3 +130,73 @@ def shared_links(companies: dict[str, dict]) -> dict[str, list[dict]]:
     add(by_addr, "address", "address")
     add(by_rep, "representative", "representative")
     return out
+
+
+_LEGAL_SUFFIX_RE = re.compile(r"(股份有限公司|有限公司|兩合公司|無限公司|企業社|實業社)$")
+NEWS_KEYWORDS = "(營養午餐 OR 團膳 OR 食安 OR 違規 OR 裁罰 OR 稽查 OR 記點 OR 異物 OR 食物中毒 OR 衛生局)"
+NEWS_RSS = "https://news.google.com/rss/search?q={q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+NEWS_SLEEP = 0.25
+
+
+def news_query_name(name: str | None) -> str:
+    """Strip legal entity suffixes so news headlines match (e.g. 新北食品股份有限公司 -> 新北食品)."""
+    s = (name or "").strip()
+    s = _LEGAL_SUFFIX_RE.sub("", s).strip()
+    return s
+
+
+def parse_google_news_rss(xml_text: str, query_name: str, today: date, days: int = 365, limit: int = 6) -> list[dict]:
+    """Parse Google News RSS XML, keeping only recent items whose title explicitly contains `query_name`."""
+    if not xml_text or not query_name or len(query_name) < 3:
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    cutoff = today - timedelta(days=days)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in root.findall(".//item"):
+        raw_title = (it.findtext("title") or "").strip()
+        if not raw_title or query_name not in raw_title:
+            continue
+        link = (it.findtext("link") or "").strip()
+        source = (it.findtext("source") or "").strip()
+        title = raw_title
+        if source and title.endswith(f" - {source}"):
+            title = title[: -(len(source) + 3)].strip()
+        pub_raw = (it.findtext("pubDate") or "").strip()
+        pub_date: date | None = None
+        if pub_raw:
+            try:
+                pub_date = parsedate_to_datetime(pub_raw).date()
+            except Exception:  # noqa: BLE001
+                pub_date = None
+        if pub_date and pub_date < cutoff:
+            continue
+        dedup_key = title[:24]
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        out.append({
+            "title": title,
+            "source": source or "Google News",
+            "date": iso(pub_date),
+            "url": link,
+        })
+    out.sort(key=lambda x: x["date"] or "", reverse=True)
+    return out[:limit]
+
+
+def fetch_google_news(f: Fetcher, name: str, today: date, sleep: float = NEWS_SLEEP) -> list[dict]:
+    """Fetch recent food-safety/lunch news for one caterer via Google News RSS."""
+    qname = news_query_name(name)
+    if len(qname) < 3:
+        return []
+    q = f'"{qname}" {NEWS_KEYWORDS}'
+    url = NEWS_RSS.format(q=quote_plus(q))
+    hits = f.stats["cache_hits"]
+    text = f.get_text(url, ttl=24 * 3600, retries=1, timeout=20)
+    if f.stats["cache_hits"] == hits and sleep:
+        time.sleep(sleep)
+    return parse_google_news_rss(text, qname, today)

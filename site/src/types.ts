@@ -35,7 +35,7 @@ export interface SchoolIdx {
   level?: string; // 國小 | 國中 | 高中職
   kitchen_mode: string; // 團膳 | 自立廚房 | 混合 | 未知
   crawled?: boolean;
-  caterers: { key: string; name: string; score: number | null; has_flags: boolean }[];
+  caterers: { key: string; name: string; score: number | null; has_flags: boolean; news_count?: number }[];
   supplier_count: number;
   cert_rate: number | null;
   avg_caterer_score: number | null;
@@ -54,6 +54,7 @@ export interface CompanyIdx {
   tp_ntpc_school_count: number;
   nationwide_school_count: number | null;
   flag_count: number;
+  news_count?: number;
   cert_rate: number | null;
 }
 
@@ -66,6 +67,7 @@ export interface Caterer {
   is_school_kitchen: boolean;
   score: number | null;
   has_flags: boolean;
+  news_count?: number;
   haccp: boolean | null;
   fda_id: string | null;
   serving_days: number;
@@ -189,6 +191,13 @@ export interface Hygiene {
   ghp_grades: { source: 'tfda_ghp' | 'taipei_ghp'; year: string | null; grade: string; match: string }[];
 }
 
+export interface NewsItem {
+  title: string;
+  source: string;
+  date: string | null;
+  url: string;
+}
+
 export interface Company {
   key: string;
   name: string;
@@ -211,6 +220,8 @@ export interface Company {
     ingredient_lines: number;
   };
   flag_count: number;
+  news_count?: number;
+  news?: NewsItem[];
   records: RecordItem[];
   pcc_tenders: Tender[];
   shared_links: SharedLink[];

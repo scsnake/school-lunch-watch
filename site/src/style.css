@@ -181,3 +181,7 @@ td .bar { display: inline-block; vertical-align: middle; width: 90px; height: 8p
 .ptab { padding: .34rem .75rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--muted); font-size: .84rem; cursor: pointer; }
 .ptab.active { background: #fff7ed; border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .pdesc { margin: .25rem 0 0; font-size: .86rem; }
+
+.badge.news { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.quick-hits { margin-bottom: 1.1rem; padding: .85rem 1rem; border-radius: 12px; background: #fff7ed; border: 1px solid #fed7aa; }
+.qh-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; font-size: .92rem; }

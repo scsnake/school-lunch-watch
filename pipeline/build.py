@@ -176,7 +176,7 @@ def build(args) -> dict:
             "key": key, "ubn": ubn, "name": name, "roles": set(), "kitchen_ids": set(),
             "kitchen_type": None, "haccp": None, "fda_id": None, "address": None, "tel": None,
             "owner": None, "qualifier": None, "fda_ids": set(), "nutritionist": None, "chef": None, "manufacturers": set(),
-            "moea": None, "pcc": [], "caterer_stats": {"lines": 0, "cert": 0, "ubn_valid": 0, "origin_lot": 0.0},
+            "moea": None, "pcc": [], "news": [], "caterer_stats": {"lines": 0, "cert": 0, "ubn_valid": 0, "origin_lot": 0.0},
             "supplier_stats": {"lines": 0, "cert": 0, "origin_lot": 0.0}, "supplier_ids": [],
             "crawled": {"caterer": {}, "supplier": {}},
         })
@@ -263,6 +263,21 @@ def build(args) -> dict:
         "note": f"僅查詢團膳業者 {len(caterers_ubn)} 家，取近 3 年含午餐／團膳／食材／餐盒／伙食關鍵字之決標，最多 10 筆；失敗 {pcc_err} 家",
     })
 
+    caterers_all = [c for c in companies.values() if "caterer" in c["roles"]]
+    news_err = news_found = 0
+    for c in caterers_all:
+        try:
+            c["news"] = enrich.fetch_google_news(f, c["name"], today)
+            news_found += len(c["news"])
+        except Exception as e:  # noqa: BLE001
+            news_err += 1
+            log.warning("google_news %s failed: %s", c["name"], e)
+    sources_meta.append({
+        "id": "google_news", "name": "Google News 食安／團膳相關新聞（近一年）", "url": "https://news.google.com/",
+        "status": _src_status(len(caterers_all), news_err), "record_count": news_found,
+        "note": f"查詢團膳業者 {len(caterers_all)} 家，標題須含簡稱且符合食安／團膳關鍵字，每家最多 6 則（不列入評分扣分）；失敗 {news_err} 家",
+    })
+
     record_results = rec.load_all(f)
     for r in record_results:
         sources_meta.append(r.meta())
@@ -333,7 +348,7 @@ def build(args) -> dict:
             "fda_id": c["fda_id"], "moea_status": c["moea_status"],
             "tp_ntpc_school_count": len(c["served_schools"]),
             "nationwide_school_count": c["nationwide_school_count"], "flag_count": c["flag_count"],
-            "cert_rate": _r(c["cert_rate"]),
+            "news_count": len(c.get("news") or []), "cert_rate": _r(c["cert_rate"]),
         })
         write_json(out / "companies" / f"{c['key']}.json", company_detail(c, links.get(c["key"], []), len(chosen), args))
     write_json(out / "companies.json", companies_index)
@@ -349,7 +364,7 @@ def build(args) -> dict:
         schools_index.append({
             "school_id": sid, "name": s["name"], "city": s["city"], "district": s["district"],
             "level": s.get("level", ""), "kitchen_mode": detail["kitchen_mode"], "crawled": crawled,
-            "caterers": [{"key": k["key"], "name": k["name"], "score": k["score"], "has_flags": k["has_flags"]}
+            "caterers": [{"key": k["key"], "name": k["name"], "score": k["score"], "has_flags": k["has_flags"], "news_count": k.get("news_count", 0)}
                          for k in detail["caterers"]],
             "supplier_count": len(detail["suppliers"]), "cert_rate": detail["stats"]["cert_rate"],
             "avg_caterer_score": detail["stats"]["avg_caterer_score"],
@@ -405,6 +420,7 @@ def company_detail(c: dict, shared: list[dict], crawled_schools: int, args) -> d
                          "ingredient_lines": c["caterer_stats"]["lines"] if "supplier" not in c["roles"] or "caterer" in c["roles"]
                          else c["supplier_stats"]["lines"]},
         "flag_count": c["flag_count"], "records": c["records"], "pcc_tenders": c["pcc"],
+        "news": c.get("news") or [], "news_count": len(c.get("news") or []),
         "shared_links": shared, "served_schools": c["served_schools"],
         "tp_ntpc_school_count": len(c["served_schools"]),
         "nationwide_school_count": c["nationwide_school_count"], "coverage_note": note,
@@ -423,6 +439,7 @@ def school_detail(s, crawled, kdays, batches, kitchen_key, companies, pair_aggs,
             "key": c["key"], "kitchen_id": kid, "name": c["name"], "kitchen_type": c["kitchen_type"],
             "kitchen_type_label": moe.KITCHEN_TYPE_LABELS.get(c["kitchen_type"], "未知"),
             "is_school_kitchen": c["is_school_kitchen"], "score": c["score"], "has_flags": c["flag_count"] > 0,
+            "news_count": len(c.get("news") or []),
             "haccp": bool(c["haccp"]), "fda_id": c["fda_id"], "serving_days": len(days),
             "first_day": days[0], "last_day": days[-1], "address": c["address"],
         })
