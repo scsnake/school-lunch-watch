@@ -10,6 +10,7 @@ from .util import parse_date
 BASE = "https://fatraceschool.k12ea.gov.tw"
 HEADERS = {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
 COUNTIES = {17: "臺北市", 19: "新北市"}
+SCHOOL_LEVELS = {2: "國小", 3: "國中", 4: "高中職"}
 KITCHEN_TYPE_LABELS = {"005": "團膳業者", "006": "自立廚房", "007": "他校供餐廚房"}
 SCHOOL_KITCHEN_TYPES = {"006", "007"}
 
@@ -35,20 +36,22 @@ def _data(f: Fetcher, path: str, params: dict | None = None, ttl: float | None =
 
 
 def list_schools(f: Fetcher) -> list[dict]:
-    """All elementary schools in Taipei and New Taipei, with district names."""
+    """All K-12 schools (elementary, junior high, senior high) in Taipei and New Taipei."""
     areas: dict[int, str] = {}
     for cid in COUNTIES:
         for a in _data(f, "/area", {"CountyId": cid}) or []:
             areas[a["AreaId"]] = a["Area"]
     out = []
     for s in _data(f, "/school") or []:
-        if s.get("CountyId") in COUNTIES and s.get("SchoolType") == 2:
+        st = s.get("SchoolType")
+        if s.get("CountyId") in COUNTIES and st in SCHOOL_LEVELS:
             out.append({
                 "school_id": s["SchoolId"],
                 "code": s.get("SchoolCode"),
                 "name": s["SchoolName"],
                 "city": COUNTIES[s["CountyId"]],
                 "district": areas.get(s.get("AreaId"), ""),
+                "level": SCHOOL_LEVELS[st],
             })
     out.sort(key=lambda x: x["school_id"])
     return out

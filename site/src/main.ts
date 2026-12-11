@@ -58,6 +58,9 @@ const haccpBadge = (h: boolean | null | undefined): string =>
 const fdaBadge = (id: string | null | undefined): string =>
   id ? '<span class="badge ok">食藥署登錄</span>' : '<span class="badge off">無食藥署登錄</span>';
 const modeBadge = (m: string): string => `<span class="badge mode-${esc(m)}">${esc(m === '未知' ? '尚未取得供餐資料' : m)}</span>`;
+const levelBadge = (lv: string | null | undefined): string =>
+  lv ? `<span class="badge plain">${esc(lv)}</span>` : '';
+
 const cityBadge = (city: string, district: string): string =>
   `<span class="badge city">${esc(city)}${district ? '・' + esc(district) : ''}</span>`;
 
@@ -91,7 +94,7 @@ function shell(meta: Meta | null, active: string, body: string): string {
     : '';
   return `
   <header class="topbar"><div class="wrap bar">
-    <a class="brand" href="#/">🍱 雙北國小營養午餐透明網</a>
+    <a class="brand" href="#/">🍱 雙北校園營養午餐透明網</a>
     <nav>${nav('#/', '首頁查詢', 'home')}${nav('#/?tab=companies&reset=1', '廠商總覽', 'companies')}${nav('#/about', '資料來源與計分說明', 'about')}</nav>
   </div></header>
   <main class="wrap">${body}</main>
@@ -160,7 +163,7 @@ async function route(): Promise<void> {
     render(shell(meta, active, body));
     homeMounted = r.name === 'home';
     after?.();
-    document.title = pageTitle(r) + '｜雙北國小營養午餐透明網';
+    document.title = pageTitle(r) + '｜雙北校園營養午餐透明網';
     if (!keepScroll) window.scrollTo(0, 0);
   } catch (e) {
     if (token !== navToken) return;
@@ -186,12 +189,13 @@ interface HomeState {
   q: string;
   city: string;
   district: string;
+  level: string;
   mode: string;
   role: string;
   flagged: boolean;
   sort: string;
 }
-const hs: HomeState = { q: '', city: '全部', district: '全部', mode: '全部', role: '全部', flagged: false, sort: 'schools' };
+const hs: HomeState = { q: '', city: '全部', district: '全部', level: '全部', mode: '全部', role: '全部', flagged: false, sort: 'schools' };
 
 function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: URLSearchParams): { html: string; mount: () => void } {
   const tab = query.get('tab') === 'companies' ? 'companies' : 'schools';
@@ -223,7 +227,7 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
   const html = `
     <section class="hero">
       <h1>查查孩子學校的營養午餐，是誰做的？</h1>
-      <p>輸入學校名稱、行政區，或廠商名稱／統一編號，即可查看團膳廠商、食材供應商與公開紀錄。</p>
+      <p>涵蓋臺北市、新北市國小、國中與高中職。輸入學校名稱、行政區，或廠商名稱／統一編號，即可查看團膳廠商、食材供應商與公開紀錄。</p>
       <input id="q" class="search" type="search" placeholder="搜尋學校、行政區、廠商名稱或 8 碼統一編號…" autocomplete="off" value="${esc(hs.q)}" aria-label="搜尋" />
       <div id="crosshint" class="crosshint"></div>
     </section>
@@ -258,6 +262,7 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
         if (!ignoreFilters) {
           if (hs.city !== '全部' && s.city !== hs.city) return false;
           if (hs.district !== '全部' && s.district !== hs.district) return false;
+          if (hs.level !== '全部' && s.level !== hs.level) return false;
           if (hs.mode !== '全部' && s.kitchen_mode !== hs.mode) return false;
         }
         if (!q) return true;
@@ -299,7 +304,7 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
       return `<a class="card row" href="#/school/${s.school_id}">
         <div class="row-main">
           <div class="row-title">${esc(shortSchool(s.name, s.city, s.district))}</div>
-          <div>${cityBadge(s.city, s.district)}${modeBadge(s.kitchen_mode)}</div>
+          <div>${cityBadge(s.city, s.district)}${levelBadge(s.level)}${modeBadge(s.kitchen_mode)}</div>
           <div class="minis">${cat}</div>
         </div>
         <div class="row-side">
@@ -334,11 +339,13 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
         filtersEl.innerHTML = `
           <label>縣市 <select id="f-city">${opt(cities, hs.city)}</select></label>
           <label>行政區 <select id="f-dist">${opt(dists, hs.district)}</select></label>
+          <label>學制 <select id="f-level">${opt(['全部', '國小', '國中', '高中職'], hs.level)}</select></label>
           <label>供餐模式 <select id="f-mode">${opt(['全部', '團膳', '自立廚房', '混合'], hs.mode)}</select></label>`;
         (document.getElementById('f-city') as HTMLSelectElement).onchange = (e) => {
           hs.city = (e.target as HTMLSelectElement).value; hs.district = '全部'; shown = PAGE; drawFilters(); draw();
         };
         (document.getElementById('f-dist') as HTMLSelectElement).onchange = (e) => { hs.district = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
+        (document.getElementById('f-level') as HTMLSelectElement).onchange = (e) => { hs.level = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
         (document.getElementById('f-mode') as HTMLSelectElement).onchange = (e) => { hs.mode = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
       } else {
         filtersEl.innerHTML = `
@@ -438,7 +445,7 @@ function companyPrompt(c: Company, meta: Meta): string {
 
 【目前靜態快照資訊（抓取時間：${fetchedAt(meta)}，期間：${meta.period_start}～${meta.period_end}）】
 - 經濟部登記狀態：${p.moea_status ?? '未知'}；地址：${trimAddr(p.address) || '未知'}；負責人：${p.representative ?? '未知'}
-- HACCP 狀態：${haccpText}；雙北供餐／供貨國小數：${c.tp_ntpc_school_count} 所${c.nationwide_school_count != null ? `（全國 ${c.nationwide_school_count} 所）` : ''}
+- HACCP 狀態：${haccpText}；雙北供餐／供貨學校數：${c.tp_ntpc_school_count} 所${c.nationwide_school_count != null ? `（全國 ${c.nationwide_school_count} 所）` : ''}
 - 目前站內公開紀錄提醒數：${c.flag_count} 則
 
 【請協助查核以下來源】
@@ -743,7 +750,7 @@ function companyView(c: Company, meta: Meta): string {
       </tbody></table></div>`
     : '<p class="muted">未找到近期政府午餐相關決標紀錄（僅查詢團膳廠商）。</p>';
 
-  const countLine = `臺北市／新北市 <b>${c.tp_ntpc_school_count}</b> 所國小${c.nationwide_school_count != null ? `；全國共 <b>${c.nationwide_school_count}</b> 所學校` : ''}`;
+  const countLine = `臺北市／新北市 <b>${c.tp_ntpc_school_count}</b> 所學校（國小／國中／高中職）${c.nationwide_school_count != null ? `；全國共 <b>${c.nationwide_school_count}</b> 所學校` : ''}`;
 
   return `
     <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(c.name)}</span></nav>
@@ -780,6 +787,7 @@ function companyView(c: Company, meta: Meta): string {
       <div class="callout big"><p>${countLine}</p>
       ${c.coverage_note ? `<p class="muted">${esc(c.coverage_note)}</p>` : ''}</div>
       <div class="filters"><label>縣市 <select id="sv-city"><option>全部</option><option>臺北市</option><option>新北市</option></select></label>
+      <label>學制 <select id="sv-level"><option>全部</option><option>國小</option><option>國中</option><option>高中職</option></select></label>
       <label>搜尋學校 <input id="sv-q" type="search" placeholder="學校名稱"/></label></div>
       <div id="sv-list" class="list"></div>
     </section>
@@ -816,19 +824,23 @@ function mountCompany(c: Company): void {
   mountLiveOffering(c);
   bindCopyButtons();
   const cityEl = document.getElementById('sv-city') as HTMLSelectElement;
+  const lvEl = document.getElementById('sv-level') as HTMLSelectElement;
   const qEl = document.getElementById('sv-q') as HTMLInputElement;
   const out = document.getElementById('sv-list') as HTMLElement;
   const draw = () => {
     const q = qEl.value.trim();
-    const l = c.served_schools.filter((s) => (cityEl.value === '全部' || s.city === cityEl.value) && (!q || s.name.includes(q)));
+    const l = c.served_schools.filter((s) =>
+      (cityEl.value === '全部' || s.city === cityEl.value)
+      && (lvEl.value === '全部' || s.level === lvEl.value)
+      && (!q || s.name.includes(q)));
     out.innerHTML = l.length
       ? `<div class="count">共 ${l.length} 所</div>` + l.map((s) => `<a class="card row slim" href="#/school/${s.school_id}">
           <div class="row-main"><div class="row-title">${esc(shortSchool(s.name, s.city, s.district))}</div>
-          <div>${cityBadge(s.city, s.district)}<span class="badge plain">${esc(s.role)}</span></div></div>
+          <div>${cityBadge(s.city, s.district)}${levelBadge(s.level)}<span class="badge plain">${esc(s.role)}</span></div></div>
           <div class="row-side">${s.days != null ? `${s.days} 個供餐日` : ''}</div></a>`).join('')
       : '<div class="state">沒有符合的學校。</div>';
   };
-  cityEl.onchange = draw; qEl.oninput = draw; draw();
+  cityEl.onchange = draw; lvEl.onchange = draw; qEl.oninput = draw; draw();
 }
 
 /* ---------- ABOUT ---------- */

@@ -116,6 +116,6 @@ def served_schools(offering: list[dict] | None, crawled: dict[int, int | None], 
     for sid, days in ids.items():
         s = directory[sid]
         out.append({"school_id": sid, "name": s["name"], "city": s["city"], "district": s["district"],
-                    "role": role, "days": days})
+                    "level": s.get("level", ""), "role": role, "days": days})
     out.sort(key=lambda x: (x["city"], x["district"], x["name"]))
     return out

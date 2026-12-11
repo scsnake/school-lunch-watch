@@ -32,6 +32,7 @@ export interface SchoolIdx {
   name: string;
   city: string;
   district: string;
+  level?: string; // 國小 | 國中 | 高中職
   kitchen_mode: string; // 團膳 | 自立廚房 | 混合 | 未知
   crawled?: boolean;
   caterers: { key: string; name: string; score: number | null; has_flags: boolean }[];
@@ -98,6 +99,7 @@ export interface School {
   name: string;
   city: string;
   district: string;
+  level?: string;
   kitchen_mode: string;
   period_start?: string;
   period_end?: string;
@@ -174,6 +176,7 @@ export interface ServedSchool {
   name: string;
   city: string;
   district: string;
+  level?: string;
   role: string;
   days: number | null;
 }

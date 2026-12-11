@@ -1,12 +1,12 @@
-# 雙北國小營養午餐透明網 (`school-lunch-watch`)
+# 雙北校園營養午餐透明網 (`school-lunch-watch`)
 
-A static, open-data web app for Taipei City and New Taipei City elementary school parents.
+A static, open-data web app for Taipei City and New Taipei City K–12 school parents (國小、國中、高中職).
 
 Search your child's school to inspect its catering firms (團膳廠商), school-run kitchens (自立廚房), recent menus, and ingredient suppliers (食材供應商). Click any company to inspect its transparent 0–100 score, official hygiene credentials (HACCP, GHP, Tier-2 QC), government lunch tenders, public food-safety records, and **reverse lookup** of all other schools it serves.
 
 ## Features
 
-- **363 Elementary Schools**: Covers 151 Taipei City and 212 New Taipei City elementary schools from MOE `fatraceschool.k12ea.gov.tw`.
+- **621 K–12 Schools**: Covers 281 Taipei City and 340 New Taipei City schools (國小 + 國中 + 高中職) from MOE `fatraceschool.k12ea.gov.tw`.
 - **Forward & Reverse Lookup**:
   - `School → Caterers & Ingredient Suppliers`
   - `Caterer / Supplier → All Served Schools` (including nationwide counts for caterers)
@@ -32,7 +32,7 @@ uv run pytest
 # Quick 10-school sample
 uv run python -m pipeline.build --days 60 --sample 10
 
-# Full 363-school build (uses disk cache in cache/)
+# Full 621-school K-12 build (uses disk cache in cache/)
 uv run python -m pipeline.build --days 60 --full --ingredient-days 5
 ```
 

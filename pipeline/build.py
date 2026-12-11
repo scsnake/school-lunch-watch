@@ -348,7 +348,7 @@ def build(args) -> dict:
             write_json(out / "schools" / f"{sid}.json", detail)
         schools_index.append({
             "school_id": sid, "name": s["name"], "city": s["city"], "district": s["district"],
-            "kitchen_mode": detail["kitchen_mode"], "crawled": crawled,
+            "level": s.get("level", ""), "kitchen_mode": detail["kitchen_mode"], "crawled": crawled,
             "caterers": [{"key": k["key"], "name": k["name"], "score": k["score"], "has_flags": k["has_flags"]}
                          for k in detail["caterers"]],
             "supplier_count": len(detail["suppliers"]), "cert_rate": detail["stats"]["cert_rate"],
@@ -465,6 +465,7 @@ def school_detail(s, crawled, kdays, batches, kitchen_key, companies, pair_aggs,
     r = agg.rates(tot["lines"], tot["cert"], tot["ubn_valid"], tot["origin_lot"])
     return {
         "school_id": sid, "name": s["name"], "city": s["city"], "district": s["district"],
+        "level": s.get("level", ""),
         "kitchen_mode": KITCHEN_MODE_LABELS[mode], "kitchen_mode_code": mode,
         "period_start": start.isoformat(), "period_end": end.isoformat(),
         "caterers": caterers, "suppliers": suppliers, "recent_menus": menus,
@@ -481,10 +482,10 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Build school-lunch-watch static data")
     p.add_argument("--days", type=int, default=60, help="look-back window in calendar days")
     p.add_argument("--sample", type=int, default=15, help="number of random schools (ignored with --full)")
-    p.add_argument("--full", action="store_true", help="all Taipei/New Taipei elementary schools")
+    p.add_argument("--full", action="store_true", help="all Taipei/New Taipei K-12 schools")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--ingredient-days", type=int, default=8, help="latest serving days sampled per school+kitchen")
-    p.add_argument("--max-suppliers-enrich", type=int, default=400)
+    p.add_argument("--max-suppliers-enrich", type=int, default=700)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--ttl-hours", type=float, default=24)
     p.add_argument("--refresh", action="store_true", help="ignore the disk cache")
