@@ -189,3 +189,9 @@ td .bar { display: inline-block; vertical-align: middle; width: 90px; height: 8p
 .news-block.flash { background: #fef2f2; padding: .5rem .75rem; margin: 0 -.75rem; }
 .quick-hits { margin-bottom: 1.1rem; padding: .85rem 1rem; border-radius: 12px; background: #fff7ed; border: 1px solid #fed7aa; }
 .qh-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; font-size: .92rem; }
+
+.badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .35rem; }
+.badge.jump-schools { background: #1d4ed8; color: #fff; border: 1px solid #1e40af; font-weight: 700; cursor: pointer; font-family: inherit; box-shadow: 0 1px 4px rgba(29,78,216,.24); transition: transform .12s, background .15s; }
+.badge.jump-schools:hover { background: #1e40af; color: #fff; transform: translateY(-1px); }
+.jump-block { scroll-margin-top: 76px; border-radius: 10px; transition: background .3s; }
+.jump-block.flash { background: #eff6ff; padding: .5rem .75rem; margin-left: -.75rem; margin-right: -.75rem; }

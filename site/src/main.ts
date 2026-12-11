@@ -847,7 +847,7 @@ function companyView(c: Company, meta: Meta): string {
     <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(c.name)}</span></nav>
     <section class="titlebar">
       <h1>${esc(c.name)}</h1>
-      <div>${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp || c.hygiene?.haccp_factory?.matched || c.hygiene?.haccp_cert?.matched) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count, { targetId: 'news-section' })}</div>
+      <div class="badge-row">${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp || c.hygiene?.haccp_factory?.matched || c.hygiene?.haccp_cert?.matched) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count, { targetId: 'news-section' })}<button type="button" class="badge jump-schools" data-jump="served-schools-section" title="點擊跳至供餐／供貨學校清單">🏫 反查供餐／供貨學校（${c.tp_ntpc_school_count} 所）↓</button></div>
       <dl class="kv wide">
         ${kv('統一編號', c.ubn ?? p.ubn)}${kv('食藥署登錄字號', p.fda_id)}${kv('經濟部登記狀態', p.moea_status)}
         ${kv('資本額', p.capital ? `新臺幣 ${p.capital} 元` : null)}${kv('登記地址', trimAddr(p.address))}${kv('負責人', p.representative)}
@@ -878,7 +878,7 @@ function companyView(c: Company, meta: Meta): string {
       <h3>政府午餐標案（政府電子採購網）</h3>${tenders}
     </section>
 
-    <section>
+    <section id="served-schools-section" class="jump-block">
       <div class="h2-row"><h2>反查：供餐／供貨學校清單</h2>
         ${c.kitchen_ids?.length ? '<button class="btn live" id="live-off-btn" type="button">🔄 即時驗證官方供餐學校名單</button>' : ''}</div>
       <div id="live-off-out"></div>
@@ -921,8 +921,8 @@ function mountLiveOffering(c: Company): void {
 function mountCompany(c: Company, section?: string | null): void {
   mountLiveOffering(c);
   bindCopyButtons();
-  const scrollToNews = () => {
-    const el = document.getElementById('news-section');
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     el.classList.add('flash');
@@ -931,11 +931,11 @@ function mountCompany(c: Company, section?: string | null): void {
   document.querySelectorAll<HTMLElement>('[data-jump]').forEach((btn) => {
     btn.onclick = () => {
       const id = btn.dataset.jump;
-      if (id === 'news-section') scrollToNews();
-      else if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (id) scrollToSection(id);
     };
   });
-  if (section === 'news') setTimeout(scrollToNews, 80);
+  if (section === 'news') setTimeout(() => scrollToSection('news-section'), 80);
+  if (section === 'schools') setTimeout(() => scrollToSection('served-schools-section'), 80);
   const cityEl = document.getElementById('sv-city') as HTMLSelectElement;
   const lvEl = document.getElementById('sv-level') as HTMLSelectElement;
   const qEl = document.getElementById('sv-q') as HTMLInputElement;
