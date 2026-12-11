@@ -1,0 +1,874 @@
+import './style.css';
+import type {
+  Meta, SchoolIdx, CompanyIdx, School, Company, Role, SourceStatus, Hygiene,
+} from './types';
+
+/* ---------- helpers ---------- */
+const app = document.getElementById('app') as HTMLElement;
+
+const esc = (s: unknown): string =>
+  String(s ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+const safeUrl = (u: string | null | undefined): string => (u && /^https?:\/\//i.test(u) ? u : '');
+const ext = (u: string | null | undefined, text: string): string => {
+  const url = safeUrl(u);
+  return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)} ↗</a>` : '';
+};
+const pct = (v: number | null | undefined): string => (v == null ? '—' : `${Math.round(v * 100)}%`);
+const num = (n: number): string => (Math.round(n * 10) / 10).toString();
+const trimAddr = (s: string | null | undefined): string => (s ?? '').trim();
+
+const ROLE_LABEL: Record<Role, string> = {
+  caterer: '團膳廠商',
+  supplier: '食材供應商',
+  school_kitchen: '校內廚房',
+};
+const STATUS_LABEL: Record<SourceStatus, string> = { ok: '正常', partial: '部分可用', unavailable: '無法取得' };
+const MATCH_LABEL: Record<string, string> = {
+  name_exact: '名稱完全比對（非統編）',
+  ubn: '統一編號比對',
+  fda_id: '食藥署登錄字號比對',
+  name_address: '名稱＋地址比對',
+  name_fuzzy: '名稱近似比對（非統編）',
+};
+const KIND_LABEL: Record<string, string> = {
+  tfda_nonconforming: '食藥署：不符合規定食品',
+  demerit: '學校午餐扣點／缺失',
+  inspection: '衛生稽查／抽驗',
+  taipei_sampling_fail: '臺北市食品抽驗不合格',
+  sampling: '食品抽驗',
+};
+const SHARED_LABEL: Record<string, string> = { address: '相同登記地址', representative: '相同負責人' };
+
+function scoreClass(s: number | null | undefined): string {
+  if (s == null) return 'na';
+  if (s >= 80) return 'good';
+  if (s >= 60) return 'mid';
+  return 'bad';
+}
+const scorePill = (s: number | null | undefined): string =>
+  s == null ? '<span class="pill na">—</span>' : `<span class="pill ${scoreClass(s)}">${s} 分</span>`;
+
+const roleBadges = (roles: Role[]): string =>
+  roles.map((r) => `<span class="badge role-${r}">${ROLE_LABEL[r] ?? esc(r)}</span>`).join('');
+
+const haccpBadge = (h: boolean | null | undefined): string =>
+  h ? '<span class="badge ok">HACCP</span>' : '<span class="badge off">未填報 HACCP</span>';
+const fdaBadge = (id: string | null | undefined): string =>
+  id ? '<span class="badge ok">食藥署登錄</span>' : '<span class="badge off">無食藥署登錄</span>';
+const modeBadge = (m: string): string => `<span class="badge mode-${esc(m)}">${esc(m === '未知' ? '尚未取得供餐資料' : m)}</span>`;
+const cityBadge = (city: string, district: string): string =>
+  `<span class="badge city">${esc(city)}${district ? '・' + esc(district) : ''}</span>`;
+
+/** Strip "新北市樹林區" prefix for compact school display. */
+const shortSchool = (name: string, city: string, district: string): string =>
+  name.startsWith(city + district) ? name.slice((city + district).length) : name;
+
+/* ---------- data ---------- */
+const cache = new Map<string, Promise<unknown>>();
+function getJSON<T>(path: string): Promise<T> {
+  let p = cache.get(path);
+  if (!p) {
+    p = fetch(`./data/${path}`).then((r) => {
+      if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+      return r.json();
+    });
+    p.catch(() => cache.delete(path));
+    cache.set(path, p);
+  }
+  return p as Promise<T>;
+}
+const loadIndex = () =>
+  Promise.all([getJSON<Meta>('meta.json'), getJSON<SchoolIdx[]>('schools.json'), getJSON<CompanyIdx[]>('companies.json')]);
+
+/* ---------- shell ---------- */
+function shell(meta: Meta | null, active: string, body: string): string {
+  const nav = (href: string, label: string, id: string) =>
+    `<a href="${href}" class="${active === id ? 'active' : ''}">${label}</a>`;
+  const footer = meta
+    ? `<p>資料產生時間：${esc(new Date(meta.generated_at).toLocaleString('zh-TW', { hour12: false }))}　｜　資料期間：${esc(meta.period_start)} ～ ${esc(meta.period_end)}（共 ${meta.days} 日）</p>`
+    : '';
+  return `
+  <header class="topbar"><div class="wrap bar">
+    <a class="brand" href="#/">🍱 雙北國小營養午餐透明網</a>
+    <nav>${nav('#/', '首頁查詢', 'home')}${nav('#/?tab=companies&reset=1', '廠商總覽', 'companies')}${nav('#/about', '資料來源與計分說明', 'about')}</nav>
+  </div></header>
+  <main class="wrap">${body}</main>
+  <footer class="footer"><div class="wrap">
+    ${footer}
+    <p>本站資料彙整自政府公開紀錄（教育部午餐食材登錄平臺、經濟部商工登記、政府電子採購網、食藥署等），僅供參考，不構成對任何廠商的法律認定或建議；評分為依公開資料機械計算，缺漏的來源不代表廠商無違規。</p>
+  </div></footer>`;
+}
+
+const loading = (): string => '<div class="state">載入中…</div>';
+const errorBox = (msg: string): string =>
+  `<div class="state error"><p>資料載入失敗：${esc(msg)}</p><p><a href="#/">回首頁</a></p></div>`;
+
+function render(html: string): void {
+  app.innerHTML = html;
+}
+
+/* ---------- routing ---------- */
+interface Route { name: 'home' | 'school' | 'company' | 'about' | 'notfound'; param?: string; query: URLSearchParams }
+
+function parseRoute(): Route {
+  const raw = location.hash.replace(/^#/, '') || '/';
+  const [path, qs = ''] = raw.split('?');
+  const query = new URLSearchParams(qs);
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length === 0) return { name: 'home', query };
+  if (parts[0] === 'school' && parts[1]) return { name: 'school', param: decodeURIComponent(parts[1]), query };
+  if (parts[0] === 'company' && parts[1]) return { name: 'company', param: decodeURIComponent(parts[1]), query };
+  if (parts[0] === 'about') return { name: 'about', query };
+  return { name: 'notfound', query };
+}
+
+let navToken = 0;
+async function route(): Promise<void> {
+  const token = ++navToken;
+  const r = parseRoute();
+  const keepScroll = r.name === 'home' && homeMounted;
+  render(shell(null, r.name === 'home' && r.query.get('tab') === 'companies' ? 'companies' : r.name, loading()));
+  try {
+    const meta = await getJSON<Meta>('meta.json');
+    let active: string = r.name;
+    let body = '';
+    let after: (() => void) | null = null;
+    if (r.name === 'home') {
+      const [, schools, companies] = await loadIndex();
+      if (token !== navToken) return;
+      const h = home(meta, schools, companies, r.query);
+      body = h.html; after = h.mount;
+      active = r.query.get('tab') === 'companies' ? 'companies' : 'home';
+    } else if (r.name === 'school') {
+      const s = await getJSON<School>(`schools/${encodeURIComponent(r.param!)}.json`).catch(() => null);
+      if (token !== navToken) return;
+      body = s ? schoolView(s, meta) : notFound('找不到這所學校的供餐資料（可能尚未納入本次資料範圍）。');
+      if (s) after = () => mountSchool(s);
+    } else if (r.name === 'company') {
+      const c = await getJSON<Company>(`companies/${encodeURIComponent(r.param!)}.json`).catch(() => null);
+      if (token !== navToken) return;
+      body = c ? companyView(c, meta) : notFound('找不到這間廠商的資料。');
+      if (c) after = () => mountCompany(c);
+    } else if (r.name === 'about') {
+      body = aboutView(meta);
+    } else {
+      body = notFound('找不到這個頁面。');
+    }
+    if (token !== navToken) return;
+    render(shell(meta, active, body));
+    homeMounted = r.name === 'home';
+    after?.();
+    document.title = pageTitle(r) + '｜雙北國小營養午餐透明網';
+    if (!keepScroll) window.scrollTo(0, 0);
+  } catch (e) {
+    if (token !== navToken) return;
+    render(shell(null, r.name, errorBox(e instanceof Error ? e.message : String(e))));
+  }
+}
+let homeMounted = false;
+
+function pageTitle(r: Route): string {
+  switch (r.name) {
+    case 'home': return r.query.get('tab') === 'companies' ? '廠商總覽' : '首頁查詢';
+    case 'school': return '學校供餐資料';
+    case 'company': return '廠商檔案';
+    case 'about': return '資料來源與計分說明';
+    default: return '找不到頁面';
+  }
+}
+const notFound = (msg: string): string =>
+  `<div class="state"><h2>${esc(msg)}</h2><p><a href="#/">← 回首頁查詢</a></p></div>`;
+
+/* ---------- HOME ---------- */
+interface HomeState {
+  q: string;
+  city: string;
+  district: string;
+  mode: string;
+  role: string;
+  flagged: boolean;
+  sort: string;
+}
+const hs: HomeState = { q: '', city: '全部', district: '全部', mode: '全部', role: '全部', flagged: false, sort: 'schools' };
+
+function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: URLSearchParams): { html: string; mount: () => void } {
+  const tab = query.get('tab') === 'companies' ? 'companies' : 'schools';
+  const roleQ = query.get('role');
+  const flaggedQ = query.get('flagged') === '1';
+  if (flaggedQ) {
+    hs.flagged = true;
+    hs.role = '全部';
+    hs.q = '';
+  } else if (roleQ) {
+    hs.role = ({ caterer: '團膳廠商', supplier: '食材供應商', school_kitchen: '校內廚房' } as Record<string, string>)[roleQ] ?? '全部';
+    hs.flagged = false;
+    hs.q = '';
+  } else if (query.get('reset') === '1') {
+    hs.q = '';
+    hs.flagged = false;
+    hs.role = '全部';
+  }
+  const qEnc = (t: string, extra = '') => `#/?tab=${t}${extra}`;
+
+  const kpi = (label: string, value: number | string, href?: string, hint = '') => {
+    const inner = `<div class="kpi-value">${esc(value)}</div><div class="kpi-label">${label}</div>${hint ? `<div class="kpi-hint">${hint}</div>` : ''}`;
+    return href ? `<a class="kpi link" href="${href}">${inner}</a>` : `<div class="kpi">${inner}</div>`;
+  };
+  const sample = meta.sample_mode
+    ? `<div class="notice">目前為<strong>抽樣資料</strong>：已涵蓋 ${meta.school_count} 所學校（名錄共 ${meta.directory_school_count ?? '—'} 所），其餘學校尚未取得供餐資料。</div>`
+    : '';
+
+  const html = `
+    <section class="hero">
+      <h1>查查孩子學校的營養午餐，是誰做的？</h1>
+      <p>輸入學校名稱、行政區，或廠商名稱／統一編號，即可查看團膳廠商、食材供應商與公開紀錄。</p>
+      <input id="q" class="search" type="search" placeholder="搜尋學校、行政區、廠商名稱或 8 碼統一編號…" autocomplete="off" value="${esc(hs.q)}" aria-label="搜尋" />
+      <div id="crosshint" class="crosshint"></div>
+    </section>
+    ${sample}
+    <section class="kpis">
+      ${kpi('涵蓋學校數', meta.school_count, qEnc('schools') + '&reset=1', meta.directory_school_count ? `名錄共 ${meta.directory_school_count} 所` : '')}
+      ${kpi('團膳廠商數', meta.caterer_count, qEnc('companies') + '&role=caterer')}
+      ${kpi('食材供應商數', meta.supplier_count, qEnc('companies') + '&role=supplier')}
+      ${kpi('需留意廠商數', meta.flagged_company_count, qEnc('companies') + '&flagged=1', '有食安／紀錄提醒')}
+    </section>
+    <div class="tabs" role="tablist">
+      <a role="tab" class="${tab === 'schools' ? 'active' : ''}" href="${qEnc('schools')}">依學校查詢</a>
+      <a role="tab" class="${tab === 'companies' ? 'active' : ''}" href="${qEnc('companies')}">依廠商反查</a>
+    </div>
+    <section class="filters" id="filters"></section>
+    <section id="results"></section>`;
+
+  const mount = () => {
+    const filtersEl = document.getElementById('filters') as HTMLElement;
+    const resultsEl = document.getElementById('results') as HTMLElement;
+    const qEl = document.getElementById('q') as HTMLInputElement;
+    const hintEl = document.getElementById('crosshint') as HTMLElement;
+
+    const opt = (items: string[], cur: string) =>
+      items.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+
+    const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+
+    const filterSchools = (ignoreFilters = false): SchoolIdx[] => {
+      const q = norm(hs.q);
+      return schools.filter((s) => {
+        if (!ignoreFilters) {
+          if (hs.city !== '全部' && s.city !== hs.city) return false;
+          if (hs.district !== '全部' && s.district !== hs.district) return false;
+          if (hs.mode !== '全部' && s.kitchen_mode !== hs.mode) return false;
+        }
+        if (!q) return true;
+        return norm(`${s.name}${s.city}${s.district}`).includes(q);
+      });
+    };
+    const filterCompanies = (ignoreFilters = false): CompanyIdx[] => {
+      const q = norm(hs.q);
+      let list = companies.filter((c) => {
+        if (!ignoreFilters) {
+          if (hs.role !== '全部') {
+            const want: Role = hs.role === '團膳廠商' ? 'caterer' : hs.role === '食材供應商' ? 'supplier' : 'school_kitchen';
+            if (!c.roles.includes(want)) return false;
+          }
+          if (hs.flagged && c.flag_count <= 0) return false;
+        }
+        if (!q) return true;
+        return norm(`${c.name}${c.ubn ?? ''}`).includes(q);
+      });
+      if (!ignoreFilters) {
+        const byScore = (dir: 1 | -1) => (a: CompanyIdx, b: CompanyIdx) => {
+          if (a.score == null && b.score == null) return b.tp_ntpc_school_count - a.tp_ntpc_school_count;
+          if (a.score == null) return 1;
+          if (b.score == null) return -1;
+          return (a.score - b.score) * dir;
+        };
+        list = [...list].sort(
+          hs.sort === 'low' ? byScore(1) : hs.sort === 'high' ? byScore(-1)
+            : (a, b) => b.tp_ntpc_school_count - a.tp_ntpc_school_count,
+        );
+      }
+      return list;
+    };
+
+    const schoolCard = (s: SchoolIdx): string => {
+      const cat = s.caterers.length
+        ? s.caterers.map((c) => `<span class="mini">${esc(c.name)} ${scorePill(c.score)}${c.has_flags ? ' <span title="有提醒">⚠️</span>' : ''}</span>`).join('')
+        : '<span class="muted">尚無供餐單位資料</span>';
+      return `<a class="card row" href="#/school/${s.school_id}">
+        <div class="row-main">
+          <div class="row-title">${esc(shortSchool(s.name, s.city, s.district))}</div>
+          <div>${cityBadge(s.city, s.district)}${modeBadge(s.kitchen_mode)}</div>
+          <div class="minis">${cat}</div>
+        </div>
+        <div class="row-side">
+          <div><b>${s.supplier_count}</b> 家食材供應商</div>
+          <div>三章一Q 比率 <b>${pct(s.cert_rate)}</b></div>
+        </div>
+      </a>`;
+    };
+    const companyCard = (c: CompanyIdx): string => {
+      const count = `臺北／新北 <b>${c.tp_ntpc_school_count}</b> 所學校${c.nationwide_school_count != null ? `（全國 <b>${c.nationwide_school_count}</b> 所）` : ''}`;
+      const scoreBlock = c.is_school_kitchen
+        ? '<span class="pill na">不適用</span>'
+        : `<span class="pill big ${scoreClass(c.score)}">${c.score == null ? '—' : c.score}</span>`;
+      return `<a class="card row" href="#/company/${encodeURIComponent(c.key)}">
+        <div class="row-main">
+          <div class="row-title">${esc(c.name)}</div>
+          <div>${roleBadges(c.roles)}${c.ubn ? `<span class="badge plain">統編 ${esc(c.ubn)}</span>` : ''}</div>
+          <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}</div>
+          <div class="muted">${count}</div>
+        </div>
+        <div class="row-side score-side">${scoreBlock}</div>
+      </a>`;
+    };
+
+    const PAGE = 60;
+    let shown = PAGE;
+
+    const drawFilters = () => {
+      if (tab === 'schools') {
+        const cities = ['全部', ...[...new Set(schools.map((s) => s.city))].sort()];
+        const dists = ['全部', ...[...new Set(schools.filter((s) => hs.city === '全部' || s.city === hs.city).map((s) => s.district))].sort()];
+        filtersEl.innerHTML = `
+          <label>縣市 <select id="f-city">${opt(cities, hs.city)}</select></label>
+          <label>行政區 <select id="f-dist">${opt(dists, hs.district)}</select></label>
+          <label>供餐模式 <select id="f-mode">${opt(['全部', '團膳', '自立廚房', '混合'], hs.mode)}</select></label>`;
+        (document.getElementById('f-city') as HTMLSelectElement).onchange = (e) => {
+          hs.city = (e.target as HTMLSelectElement).value; hs.district = '全部'; shown = PAGE; drawFilters(); draw();
+        };
+        (document.getElementById('f-dist') as HTMLSelectElement).onchange = (e) => { hs.district = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
+        (document.getElementById('f-mode') as HTMLSelectElement).onchange = (e) => { hs.mode = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
+      } else {
+        filtersEl.innerHTML = `
+          <label>身分 <select id="f-role">${opt(['全部', '團膳廠商', '食材供應商', '校內廚房'], hs.role)}</select></label>
+          <label class="check"><input type="checkbox" id="f-flag"${hs.flagged ? ' checked' : ''}/> 僅顯示有食安／紀錄提醒</label>
+          <label>排序 <select id="f-sort">
+            <option value="schools"${hs.sort === 'schools' ? ' selected' : ''}>供餐學校數 高→低</option>
+            <option value="low"${hs.sort === 'low' ? ' selected' : ''}>評分 低→高</option>
+            <option value="high"${hs.sort === 'high' ? ' selected' : ''}>評分 高→低</option>
+          </select></label>`;
+        (document.getElementById('f-role') as HTMLSelectElement).onchange = (e) => { hs.role = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
+        (document.getElementById('f-flag') as HTMLInputElement).onchange = (e) => { hs.flagged = (e.target as HTMLInputElement).checked; shown = PAGE; draw(); };
+        (document.getElementById('f-sort') as HTMLSelectElement).onchange = (e) => { hs.sort = (e.target as HTMLSelectElement).value; shown = PAGE; draw(); };
+      }
+    };
+
+    const draw = () => {
+      let total = 0;
+      let cards: string[];
+      if (tab === 'schools') {
+        const l = filterSchools();
+        total = l.length;
+        cards = l.slice(0, shown).map(schoolCard);
+      } else {
+        const l = filterCompanies();
+        total = l.length;
+        cards = l.slice(0, shown).map(companyCard);
+      }
+      resultsEl.innerHTML = `<div class="count">共 ${total} 筆${total > shown ? `，顯示前 ${shown} 筆` : ''}</div>
+        ${cards.length ? `<div class="list">${cards.join('')}</div>` : '<div class="state">沒有符合條件的結果。請調整關鍵字或篩選條件。</div>'}
+        ${total > shown ? '<button id="more" class="btn">顯示更多</button>' : ''}`;
+      const more = document.getElementById('more');
+      if (more) more.onclick = () => { shown += PAGE; draw(); };
+
+      // cross-tab hint
+      if (hs.q.trim()) {
+        const sc = filterSchools(true).length;
+        const cc = filterCompanies(true).length;
+        const other = tab === 'schools'
+          ? `另有 <a href="${qEnc('companies')}">${cc} 間廠商</a>符合「${esc(hs.q)}」`
+          : `另有 <a href="${qEnc('schools')}">${sc} 所學校</a>符合「${esc(hs.q)}」`;
+        hintEl.innerHTML = other;
+      } else hintEl.innerHTML = '';
+    };
+
+    qEl.oninput = () => { hs.q = qEl.value; shown = PAGE; draw(); };
+    drawFilters();
+    draw();
+  };
+  return { html, mount };
+}
+
+/* ---------- SCHOOL ---------- */
+const fetchedAt = (meta: Meta): string =>
+  new Date(meta.generated_at).toLocaleString('zh-TW', { hour12: false });
+
+function agentPromptBox(subtitle: string, prompt: string): string {
+  return `<section>
+    <details class="card prompt-box">
+      <summary>
+        <span>🤖 給個人 AI 助理的深度調查提示詞（${esc(subtitle)}）</span>
+        <button class="btn sm" type="button" data-copy="${esc(prompt)}">📋 複製提示詞</button>
+      </summary>
+      <p class="muted">可將下方提示詞貼給你的 AI 助理（如 ChatGPT、Claude、Gemini、Perplexity）進行更深入的網路與官方資料查核：</p>
+      <pre class="prompt-pre">${esc(prompt)}</pre>
+    </details>
+  </section>`;
+}
+
+function schoolPrompt(s: School, meta: Meta): string {
+  const catList = s.caterers.map((c) => `${c.name}${c.fda_id ? `（食藥署登錄字號：${c.fda_id}）` : ''}`).join('、') || '尚無資料';
+  const topSup = s.suppliers.slice(0, 8).map((x) => `${x.name}${x.ubn ? `（統編 ${x.ubn}）` : ''}`).join('、') || '尚無資料';
+  return `請幫我針對「${s.name}」（${s.city}${s.district}，供餐模式：${s.kitchen_mode}）的營養午餐做一份客觀、重證據的家長背景調查報告（請使用繁體中文 zh-TW，並附上來源連結與日期）。
+
+【目前靜態快照資訊（抓取時間：${fetchedAt(meta)}，期間：${meta.period_start}～${meta.period_end}）】
+- 目前供餐單位／團膳廠商：${catList}
+- 主要食材供應商（前 8 家）：${topSup}
+- 抽查三章一Q 比率：${pct(s.stats.cert_rate)}
+
+【請協助查核以下來源】
+1. 學校官網「午餐專區」或午餐供應委員會會議紀錄（招標評選、家長滿意度、餐費與留樣／稽查紀錄）。
+2. 上述團膳廠商與主要食材供應商在近 3 年的新聞、${s.city}政府教育局／衛生局公告（doe.gov.taipei、health.gov.taipei、health.ntpc.gov.tw）與食藥署查核／抽驗紀錄（fda.gov.tw/Testing）。
+3. 政府電子採購網（pcc.g0v.ronny.tw）該校近 3 年營養午餐標案得標與履約情形。
+4. 雙北家長社群或論壇對該校午餐口味、菜量與供餐品質的實際回饋。
+
+【分析時請特別納入以下考量】
+- 團膳製程與食安標準：餐具／容器材質（如 304 不鏽鋼）與清洗消毒、食材冷鏈儲存、烹調中心溫度與 48 小時留樣、配送時間（原則 ≤4 小時）與熱食保溫（≥60°C）。
+- 區分事實與推測：請明確區分「官方裁罰／記點（以統編或登錄字號核實）」、「僅名稱相符的資料」與「社群傳聞」，並標示資訊缺口。`;
+}
+
+function companyPrompt(c: Company, meta: Meta): string {
+  const p = c.profile;
+  const ubn = c.ubn ?? p.ubn ?? '無';
+  const roleText = c.roles.map((r) => ROLE_LABEL[r] ?? r).join('／');
+  const haccpText = c.hygiene?.haccp_factory?.matched ? '食藥署 HACCP 餐盒工廠名單有收錄' : (p.haccp ? '教育部平臺有填報' : '公開名單未查得');
+  return `請幫我針對臺灣學校營養午餐相關廠商「${c.name}」（角色：${roleText}；統一編號：${ubn}；食藥署登錄字號：${p.fda_id ?? '無'}）做一份客觀、重證據的家長盡職調查報告（請使用繁體中文 zh-TW，並附上來源連結與日期）。
+
+【目前靜態快照資訊（抓取時間：${fetchedAt(meta)}，期間：${meta.period_start}～${meta.period_end}）】
+- 經濟部登記狀態：${p.moea_status ?? '未知'}；地址：${trimAddr(p.address) || '未知'}；負責人：${p.representative ?? '未知'}
+- HACCP 狀態：${haccpText}；雙北供餐／供貨國小數：${c.tp_ntpc_school_count} 所${c.nationwide_school_count != null ? `（全國 ${c.nationwide_school_count} 所）` : ''}
+- 目前站內公開紀錄提醒數：${c.flag_count} 則
+
+【請協助查核以下來源】
+1. 食藥署「食品查核及檢驗資訊平台」（fda.gov.tw/Testing）：GHP 稽查、抽驗不合格與食安法裁罰紀錄。
+2. 臺北市教育局／衛生局（doe.gov.taipei、health.gov.taipei）與新北市衛生局（health.ntpc.gov.tw）新聞稿、團膳記點／停餐公告與抽驗 PDF。
+3. 司法院裁判書系統（judgment.judicial.gov.tw）與政府電子採購網（pcc.g0v.ronny.tw）：是否有履約爭議、停權、食安訴訟或大量集中得標情形。
+4. 商業登記關聯（company.g0v.ronny.tw）：負責人或同一地址是否曾有更名、停業或關聯團膳／食材公司。
+5. 近 5 年媒體新聞與家長論壇：異物、食物中毒、遲送餐或衛生缺失報導。
+
+【分析時請特別納入以下考量】
+- 團膳關鍵營運風險：產能負荷（服務校數與每日最大安全生產量是否過度集中）、餐具容器清洗與材質標準、冷鏈儲存、烹調中心溫度與 48 小時留樣、配送時程（≤4 小時）與保溫（≥60°C）。
+- 證據嚴謹度：請以統一編號（${ubn}）或食藥署登錄字號交叉核對，避免同名不同公司誤判；明確區分「官方裁罰紀錄」、「已改善之限期改正」與「未核實傳聞」。`;
+}
+
+function schoolView(s: School, meta: Meta): string {
+  const caterers = s.caterers.map((c) => {
+    const badge = c.is_school_kitchen
+      ? '<span class="badge role-school_kitchen">校內自立／他校供餐廚房</span>'
+      : scorePill(c.score);
+    return `<div class="card caterer">
+      <div class="caterer-head"><h3>${esc(c.name)}</h3>${badge}</div>
+      <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.has_flags ? '<span class="badge warn">⚠️ 有提醒</span>' : ''}</div>
+      <dl class="kv">
+        ${c.kitchen_type_label ? `<dt>廚房類型</dt><dd>${esc(c.kitchen_type_label)}</dd>` : ''}
+        ${c.fda_id ? `<dt>食藥署登錄字號</dt><dd>${esc(c.fda_id)}</dd>` : ''}
+        <dt>期間供餐日數</dt><dd>${c.serving_days} 日${c.first_day ? `（${esc(c.first_day)} ～ ${esc(c.last_day ?? '')}）` : ''}</dd>
+        ${trimAddr(c.address) ? `<dt>地址</dt><dd>${esc(trimAddr(c.address))}</dd>` : ''}
+      </dl>
+      <a class="btn primary" href="#/company/${encodeURIComponent(c.key)}">查看廠商檔案與反查其他學校 →</a>
+    </div>`;
+  }).join('');
+
+  const menus = s.recent_menus.map((m) => `
+    <details class="card menu"${s.recent_menus[0] === m ? ' open' : ''}>
+      <summary><b>${esc(m.date)}</b>　<span class="muted">${esc(m.kitchen_name)}</span>${m.calorie ? `　<span class="badge plain">${esc(m.calorie)} 大卡</span>` : ''}</summary>
+      <ul class="dishes">${m.dishes.map((d) => `<li><span class="dtype">${esc(d.type)}</span>${esc(d.name.replace(/\d{8}$/, ''))}</li>`).join('')}</ul>
+    </details>`).join('');
+
+  return `
+    <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(s.name)}</span></nav>
+    <section class="titlebar">
+      <h1>${esc(shortSchool(s.name, s.city, s.district))}</h1>
+      <div>${cityBadge(s.city, s.district)}${modeBadge(s.kitchen_mode)}</div>
+      <div class="stat-row">
+        <div><b>${pct(s.stats.cert_rate)}</b><span>三章一Q 比率</span></div>
+        <div><b>${s.stats.supplier_count ?? s.suppliers.length}</b><span>食材供應商</span></div>
+        ${s.stats.avg_caterer_score != null ? `<div><b>${num(s.stats.avg_caterer_score)}</b><span>團膳平均評分</span></div>` : ''}
+        ${s.stats.sampled_days != null ? `<div><b>${s.stats.sampled_days}</b><span>抽查供餐日</span></div>` : ''}
+      </div>
+      <p class="muted snap-note">靜態資料抓取時間：${esc(fetchedAt(meta))}｜資料期間：${esc(meta.period_start)} ～ ${esc(meta.period_end)}（共 ${meta.days} 日；如需當日最新菜單，請點下方「即時查詢教育部最新菜單」）</p>
+    </section>
+    <section>
+      <h2>供餐單位／團膳廠商</h2>
+      <div class="grid">${caterers || '<div class="state">無供餐單位資料</div>'}</div>
+    </section>
+    <section>
+      <h2>主要食材供應商</h2>
+      <p class="muted">統計自本次抽查供餐日的食材登錄；「三章一Q」指 CAS、有機、產銷履歷、食品追溯 QR Code 等認證。</p>
+      <div class="filters"><label>篩選 <input id="sup-q" type="search" placeholder="供應商名稱或統編"/></label>
+        <label>排序 <select id="sup-sort">
+          <option value="lines">食材筆數 高→低</option>
+          <option value="freq">供貨天數 高→低</option>
+          <option value="cert">三章一Q 高→低</option>
+          <option value="score">評分 低→高</option>
+        </select></label></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>供應商</th><th>統編</th><th class="r">供貨天數</th><th class="r">食材筆數</th><th class="r">三章一Q</th><th class="r">評分</th><th></th></tr></thead>
+      <tbody id="sup-body"></tbody></table></div>
+    </section>
+    <section>
+      <div class="h2-row"><h2>近期午餐菜單</h2>
+        <button class="btn live" id="live-menu-btn" type="button">🔄 即時查詢教育部最新菜單</button></div>
+      <div id="live-menu-out"></div>
+      ${menus || '<div class="state">無菜單資料</div>'}
+    </section>
+    ${agentPromptBox('針對本校午餐與廠商', schoolPrompt(s, meta))}`;
+}
+
+const FATRACE = 'https://fatraceschool.k12ea.gov.tw';
+const hhmmss = (): string => new Date().toLocaleTimeString('zh-TW', { hour12: false });
+const ymd = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+interface LiveApi<T> { result: number; data: T }
+async function fatrace<T>(path: string): Promise<T> {
+  const r = await fetch(FATRACE + path, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const b = (await r.json()) as LiveApi<T>;
+  if (b.result !== 1) throw new Error('API 回傳非成功狀態');
+  return b.data;
+}
+const liveError = (e: unknown): string =>
+  `<div class="callout warn"><p>⚠️ 無法即時連線到教育部平臺（可能是瀏覽器跨網域 CORS 限制、網路中斷或平臺暫時無法使用）。</p>
+   <p class="muted">${esc(e instanceof Error ? e.message : String(e))}。請改看下方的預先整理資料，或直接前往 ${ext(FATRACE, '教育部食材登錄平臺')}。</p></div>`;
+
+function mountLiveMenu(s: School): void {
+  const btn = document.getElementById('live-menu-btn') as HTMLButtonElement | null;
+  const out = document.getElementById('live-menu-out') as HTMLElement | null;
+  if (!btn || !out) return;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    out.innerHTML = '<div class="state">查詢中…</div>';
+    try {
+      const today = new Date();
+      const from = new Date(today.getTime() - 7 * 86400000);
+      type Meal = { BatchDataId: string; MenuDate: string; KitchenName?: string; Calorie?: string };
+      const meals = await fatrace<Meal[]>(
+        `/offered/meal?SchoolId=${s.school_id}&period=${ymd(from)},${ymd(today)}&KitchenId=all&MenuType=1`);
+      const latestDates = [...new Set(meals.map((m) => m.MenuDate.slice(0, 10)))].sort().reverse().slice(0, 3);
+      const picked = meals.filter((m) => latestDates.includes(m.MenuDate.slice(0, 10)));
+      type Dish = { DishName: string; DishType?: string; DishOrder?: number };
+      type Ing = { IngredientName?: string; SupplierName?: string; SupplierCompanyId?: string };
+      const blocks = await Promise.all(picked.map(async (m) => {
+        const [dishes, ings] = await Promise.all([
+          fatrace<Dish[]>(`/dish?BatchDataId=${m.BatchDataId}`),
+          fatrace<Ing[]>(`/ingredient?BatchDataId=${m.BatchDataId}`),
+        ]);
+        const sup = new Map<string, number>();
+        ings.forEach((i) => { const n = i.SupplierName || '未填供應商'; sup.set(n, (sup.get(n) ?? 0) + 1); });
+        dishes.sort((a, b) => (a.DishOrder ?? 0) - (b.DishOrder ?? 0));
+        return `<details class="card menu" open>
+          <summary><b>${esc(m.MenuDate.slice(0, 10))}</b>　<span class="muted">${esc(m.KitchenName ?? '')}</span></summary>
+          <ul class="dishes">${dishes.map((d) => `<li><span class="dtype">${esc(d.DishType ?? '')}</span>${esc(d.DishName.replace(/\d{8}$/, ''))}</li>`).join('')}</ul>
+          <p><b>食材供應商（${ings.length} 筆食材）：</b>${[...sup].map(([n, c]) => `${esc(n)}（${c}）`).join('、') || '無資料'}</p></details>`;
+      }));
+      out.innerHTML = `<div class="live-badge">🟢 即時抓自 fatraceschool.k12ea.gov.tw｜查詢時間 ${hhmmss()}</div>`
+        + (blocks.join('') || '<div class="state">近 7 日內教育部平臺沒有午餐供餐資料。</div>');
+    } catch (e) {
+      out.innerHTML = liveError(e);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function bindCopyButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((b) => {
+    b.onclick = async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const val = b.dataset.copy ?? '';
+      const orig = b.textContent ?? '';
+      try {
+        await navigator.clipboard.writeText(val);
+        b.textContent = '✅ 已複製';
+        setTimeout(() => { b.textContent = orig; }, 1500);
+      } catch {
+        b.textContent = '請手動選取複製';
+        setTimeout(() => { b.textContent = orig; }, 1500);
+      }
+    };
+  });
+}
+
+function mountSchool(s: School): void {
+  mountLiveMenu(s);
+  bindCopyButtons();
+  const body = document.getElementById('sup-body') as HTMLElement;
+  const qEl = document.getElementById('sup-q') as HTMLInputElement;
+  const sortEl = document.getElementById('sup-sort') as HTMLSelectElement;
+  const draw = () => {
+    const q = qEl.value.trim().toLowerCase();
+    const list = s.suppliers.filter((x) => !q || `${x.name}${x.ubn ?? ''}`.toLowerCase().includes(q));
+    const v = sortEl.value;
+    list.sort((a, b) =>
+      v === 'freq' ? b.frequency - a.frequency
+        : v === 'cert' ? (b.cert_rate ?? -1) - (a.cert_rate ?? -1)
+          : v === 'score' ? (a.score ?? 999) - (b.score ?? 999)
+            : b.lines - a.lines);
+    body.innerHTML = list.length
+      ? list.map((x) => `<tr>
+        <td data-l="供應商">${esc(x.name)}${x.has_flags ? ' <span title="有提醒">⚠️</span>' : ''}</td>
+        <td data-l="統編">${esc(x.ubn ?? '—')}</td>
+        <td class="r" data-l="供貨天數">${x.frequency}</td>
+        <td class="r" data-l="食材筆數">${x.lines}</td>
+        <td class="r" data-l="三章一Q">${pct(x.cert_rate)}</td>
+        <td class="r" data-l="評分">${scorePill(x.score)}</td>
+        <td><a href="#/company/${encodeURIComponent(x.key)}">反查 →</a></td></tr>`).join('')
+      : '<tr><td colspan="7" class="muted">沒有符合的供應商</td></tr>';
+  };
+  qEl.oninput = draw; sortEl.onchange = draw; draw();
+}
+
+/* ---------- COMPANY ---------- */
+const HYGIENE_NOTE = `<p class="callout warn"><b>透明度說明：</b>上述每日溫度、容器抽檢與配送時程紀錄<b>目前未納入政府開放資料</b>，
+  家長可透過學校「午餐供應委員會」調閱查核紀錄。</p>`;
+
+function hygieneSection(c: Company): string {
+  const h: Hygiene | null | undefined = c.hygiene;
+  const item = (title: string, ok: boolean, detail: string, src: string) => `<div class="card chk ${ok ? 'ok' : 'none'}">
+    <div class="chk-title">${ok ? '✅' : '➖'} ${esc(title)}</div><div class="chk-body">${detail}</div>
+    <div class="muted chk-src">${esc(src)}</div></div>`;
+  const miss = '<span class="muted">未在名單中找到（名稱完全比對）；不代表未通過。</span>';
+  const f = h?.haccp_factory, ce = h?.haccp_cert, t2 = h?.tier2_qc;
+  const ghp = h?.ghp_grades ?? [];
+  const people = [
+    c.nutritionist ?? c.profile.nutritionist ? `營養師：${esc(c.nutritionist ?? c.profile.nutritionist)}` : '',
+    c.chef ?? c.profile.chef ? `廚師：${esc(c.chef ?? c.profile.chef)}` : '',
+    c.qualifier ? `衛生管理人員：${esc(c.qualifier)}` : '',
+  ].filter(Boolean);
+  const grid = [
+    item('TFDA 餐盒工廠 HACCP 符合性稽查', !!f?.matched,
+      f?.matched ? `${esc(f.category ?? '餐盒食品工廠')}${f.max_daily_meals ? `；每日最大安全生產量 <b>${esc(f.max_daily_meals)}</b> 餐食份` : '；名單未公布每日最大安全生產量'}` : miss,
+      '食藥署開放資料 InfoId=28'),
+    item('TFDA HACCP 衛生評鑑證書', !!ce?.matched,
+      ce?.matched ? `證書 ${esc(ce.cert_no ?? '')}｜狀態 <b>${esc(ce.status ?? '未知')}</b>｜效期 ${esc(ce.valid_until ?? '未知')}${ce.max_daily_meals ? `｜最大安全生產量 ${esc(ce.max_daily_meals)}` : ''}${ce.manager && ce.manager !== '無歷史資料' ? `｜專責人員 ${esc(ce.manager)}` : ''}` : miss,
+      '食藥署開放資料 InfoId=17'),
+    item('TFDA 第二級品管驗證', !!t2?.matched,
+      t2?.matched ? `${esc(t2.category ?? '')}｜效期 ${esc(t2.valid_until ?? '未知')}　<span class="badge plain">${esc(MATCH_LABEL[t2.match ?? ''] ?? t2.match ?? '')}</span>` : miss,
+      '食藥署開放資料 InfoId=192'),
+    item('GHP 餐飲衛生管理分級評核', ghp.length > 0,
+      ghp.length ? ghp.map((g) => `<b>${esc(g.grade)}</b>${g.year ? `（${esc(g.year)} 年度）` : ''} <span class="muted">${g.source === 'taipei_ghp' ? '臺北市' : '食藥署'}</span>`).join('、') : miss,
+      '食藥署 InfoId=10／臺北市資料大平臺'),
+    item('專責人員', people.length > 0, people.length ? people.join('<br>') : '<span class="muted">學校平臺未填報</span>', '教育部食材登錄平臺廚房資料'),
+  ].join('');
+  return `<section>
+    <h2>團膳製程、儲運與衛生標準檢核</h2>
+    <h3>官方檢核與認證狀態</h3>
+    <div class="grid chk-grid">${grid}</div>
+    <h3>製程／容器／儲存／烹調／配送法定規範與公開缺口說明</h3>
+    <details class="card ref" open><summary>查看四項法定規範摘要</summary>
+      <dl class="kv">
+        <dt>餐具與容器</dt><dd>須符合食品器具容器包裝衛生標準（如 304 不鏽鋼）、清洗消毒檢驗。</dd>
+        <dt>食材儲存與冷鏈</dt><dd>冷藏 ≤7°C、冷凍 ≤-18°C、先進先出與生熟食分區。</dd>
+        <dt>烹調規範與留樣</dt><dd>中心溫度達標（一般 ≥75°C、高風險 ≥85°C）、每餐留樣 200g 冷藏保存 48 小時。</dd>
+        <dt>配送與保溫</dt><dd>烹調完成至食用原則不超過 4 小時、熱食保溫 ≥60°C。</dd>
+      </dl>${HYGIENE_NOTE}</details>
+  </section>`;
+}
+
+function companyView(c: Company, meta: Meta): string {
+  const p = c.profile;
+  const kv = (k: string, v: string | null | undefined) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
+
+  const scoreBox = c.is_school_kitchen || c.score == null
+    ? `<div class="scorebox na"><div class="ring na"><span>不適用</span></div>
+       <p>校內廚房不適用商業評分。學校自立廚房不屬商業登記廠商，本站僅呈現其食材登錄的可追溯資料。</p></div>`
+    : `<div class="scorebox"><div class="ring ${scoreClass(c.score)}" style="--p:${c.score}"><span>${c.score}</span></div>
+       <p>總分 0–100。綠色 ≥ 80、黃色 60–79、紅色 &lt; 60。</p></div>`;
+
+  const breakdown = c.score_breakdown.length
+    ? `<table class="tbl"><thead><tr><th>項目</th><th>得分</th><th>說明</th></tr></thead><tbody>${c.score_breakdown.map((b) => {
+      const ratio = b.max_points ? Math.max(0, Math.min(1, b.points / b.max_points)) : 0;
+      const cls = ratio >= 0.8 ? 'good' : ratio >= 0.5 ? 'mid' : 'bad';
+      return `<tr><td data-l="項目">${esc(b.label)}</td>
+        <td data-l="得分"><div class="bar"><i class="${cls}" style="width:${ratio * 100}%"></i></div><b>${num(b.points)}</b> / ${num(b.max_points)}</td>
+        <td data-l="說明" class="muted">${esc(b.detail)}</td></tr>`;
+    }).join('')}</tbody></table>` : '';
+
+  const unavailable = meta.sources.filter((s) => s.status !== 'ok');
+  const okSrc = meta.sources.filter((s) => s.status === 'ok');
+  const coverage = `<div class="callout">
+    <h3>資料涵蓋範圍與抓取時間</h3>
+    <p><b>靜態資料抓取時間：</b>${esc(fetchedAt(meta))}（涵蓋期間：${esc(meta.period_start)} ～ ${esc(meta.period_end)}，共 ${meta.days} 日）</p>
+    ${c.coverage_note ? `<p>${esc(c.coverage_note)}</p>` : ''}
+    <p><b>已取得的公開紀錄來源：</b>${okSrc.map((s) => esc(s.name)).join('、') || '無'}。</p>
+    ${unavailable.length ? `<p><b>目前無法取得或僅部分可用之來源與原因：</b></p>
+    <ul class="src-reasons">${unavailable.map((s) => `<li><b>${ext(s.url, s.name) || esc(s.name)}</b>（${STATUS_LABEL[s.status]}）：${esc(s.note)}</li>`).join('')}</ul>
+    <p class="muted">這些來源缺漏時，「公開紀錄訊號」可能偏高；<b>沒有紀錄不等於沒有違規</b>。請利用下方「手動查證」按鈕或 AI 調查提示詞進行補充查核。</p>` : ''}
+  </div>`;
+
+  const ubnVal = c.ubn ?? p.ubn ?? '';
+  const gNewsQ = `"${c.name}" (食安 OR 違規 OR 裁罰 OR 記點 OR 扣點 OR 異物 OR 食物中毒 OR 稽查)`;
+  const gGovQ = `"${c.name}" site:gov.tw (裁罰 OR 稽查 OR 抽驗 OR 記點 OR 違規)`;
+  const manualVerify = `<div class="card verify-box">
+    <div class="h2-row">
+      <h3>手動查證官方網站與公開新聞</h3>
+      <div class="copy-row">
+        <button class="btn sm" type="button" data-copy="${esc(c.name)}">📋 複製廠商名稱</button>
+        ${ubnVal ? `<button class="btn sm" type="button" data-copy="${esc(ubnVal)}">📋 複製統編 ${esc(ubnVal)}</button>` : ''}
+      </div>
+    </div>
+    <p class="muted">部分衛生稽查、扣點或新聞資料無法自動抓取，可點擊下方連結另開新分頁查證（部分官方站點不支援網址帶入關鍵字，可先點右上角複製名稱／統編貼上查詢）：</p>
+    <div class="verify-links">
+      <a class="vlink primary" href="https://www.google.com/search?q=${encodeURIComponent(gNewsQ)}" target="_blank" rel="noopener noreferrer">🔍 Google 食安／違規新聞查證 ↗</a>
+      <a class="vlink primary" href="https://www.google.com/search?q=${encodeURIComponent(gGovQ)}" target="_blank" rel="noopener noreferrer">🏛️ Google 政府網站公告查證 (gov.tw) ↗</a>
+      <a class="vlink" href="https://www.fda.gov.tw/Testing/index.aspx" target="_blank" rel="noopener noreferrer">食藥署 食品查核及檢驗平台 ↗</a>
+      <a class="vlink" href="https://imap.health.gov.taipei/" target="_blank" rel="noopener noreferrer">臺北市食藥粧網路地圖 iMAP ↗</a>
+      <a class="vlink" href="https://eatingright.tp.edu.tw/" target="_blank" rel="noopener noreferrer">臺北市學校午餐營養探索樂園 ↗</a>
+      <a class="vlink" href="https://www.health.ntpc.gov.tw/" target="_blank" rel="noopener noreferrer">新北市衛生局 食品查驗公告 ↗</a>
+      <a class="vlink" href="https://pcc.g0v.ronny.tw/tender/search?query=${encodeURIComponent(c.name)}" target="_blank" rel="noopener noreferrer">g0v 政府標案查詢（已帶入廠名） ↗</a>
+      ${ubnVal ? `<a class="vlink" href="https://company.g0v.ronny.tw/id/${encodeURIComponent(ubnVal)}" target="_blank" rel="noopener noreferrer">g0v 公司登記（已帶入統編） ↗</a>` : ''}
+    </div>
+  </div>`;
+
+  const recs = c.records.length
+    ? `<ul class="timeline">${c.records.map((r) => `<li>
+        <div><b>${esc(r.date ?? '日期未知')}</b> <span class="badge warn">${esc(KIND_LABEL[r.kind] ?? r.kind)}</span>
+        ${r.match ? `<span class="badge plain">${esc(MATCH_LABEL[r.match] ?? r.match)}</span>` : ''}
+        ${r.verified === false ? '<span class="badge off">未核實</span>' : ''}</div>
+        <div>${esc(r.title)}${r.points ? `　<span class="muted">（扣 ${r.points} 分）</span>` : ''}</div>
+        <div class="muted">來源：${esc(r.source_name)} ${ext(r.url, '原始資料')}</div></li>`).join('')}</ul>`
+    : '<p class="muted">未找到符合的公開違規／抽驗紀錄（請參考上方資料涵蓋範圍）。</p>';
+
+  const shared = c.shared_links.length
+    ? `<div class="callout warn"><h3>⚠️ 關聯廠商提醒</h3>${c.shared_links.map((l) => `
+      <p>${esc(SHARED_LABEL[l.type] ?? l.type)}：<b>${esc(l.value)}</b>　同樣登記的廠商：
+      ${l.companies.map((o) => `<a href="#/company/${encodeURIComponent(o.key)}">${esc(o.name)}</a>`).join('、')}</p>`).join('')}
+      <p class="muted">相同地址或負責人不代表違規，僅供交叉參考。</p></div>` : '';
+
+  const tenders = c.pcc_tenders.length
+    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>決標日期</th><th>招標單位</th><th>標案名稱</th><th></th></tr></thead><tbody>
+      ${c.pcc_tenders.map((t) => `<tr><td data-l="日期">${esc(t.date ?? '—')}</td><td data-l="單位">${esc(t.unit_name)}</td><td data-l="標案">${esc(t.title)}</td><td>${ext(t.url, '公告')}</td></tr>`).join('')}
+      </tbody></table></div>`
+    : '<p class="muted">未找到近期政府午餐相關決標紀錄（僅查詢團膳廠商）。</p>';
+
+  const countLine = `臺北市／新北市 <b>${c.tp_ntpc_school_count}</b> 所國小${c.nationwide_school_count != null ? `；全國共 <b>${c.nationwide_school_count}</b> 所學校` : ''}`;
+
+  return `
+    <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(c.name)}</span></nav>
+    <section class="titlebar">
+      <h1>${esc(c.name)}</h1>
+      <div>${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}</div>
+      <dl class="kv wide">
+        ${kv('統一編號', c.ubn ?? p.ubn)}${kv('食藥署登錄字號', p.fda_id)}${kv('經濟部登記狀態', p.moea_status)}
+        ${kv('資本額', p.capital ? `新臺幣 ${p.capital} 元` : null)}${kv('登記地址', trimAddr(p.address))}${kv('負責人', p.representative)}
+        ${kv('廚房類型', p.kitchen_type_label)}${kv('營養師', p.nutritionist)}${kv('電話', p.tel)}
+      </dl>
+      ${p.links?.length ? `<div>${p.links.map((l) => ext(l.url, l.label)).join('　')}</div>` : ''}
+    </section>
+
+    <section>
+      <h2>透明評分與計分明細</h2>
+      <div class="score-grid">${scoreBox}<div>${breakdown || ''}</div></div>
+      ${coverage}
+    </section>
+    ${c.roles.includes('caterer') ? hygieneSection(c) : ''}
+
+    <section>
+      <h2>公開紀錄與標案</h2>
+      ${manualVerify}
+      ${shared}
+      <h3>食安／違規／抽驗紀錄</h3>${recs}
+      <h3>政府午餐標案（政府電子採購網）</h3>${tenders}
+    </section>
+
+    <section>
+      <div class="h2-row"><h2>反查：供餐／供貨學校清單</h2>
+        ${c.kitchen_ids?.length ? '<button class="btn live" id="live-off-btn" type="button">🔄 即時驗證官方供餐學校名單</button>' : ''}</div>
+      <div id="live-off-out"></div>
+      <div class="callout big"><p>${countLine}</p>
+      ${c.coverage_note ? `<p class="muted">${esc(c.coverage_note)}</p>` : ''}</div>
+      <div class="filters"><label>縣市 <select id="sv-city"><option>全部</option><option>臺北市</option><option>新北市</option></select></label>
+      <label>搜尋學校 <input id="sv-q" type="search" placeholder="學校名稱"/></label></div>
+      <div id="sv-list" class="list"></div>
+    </section>
+    ${agentPromptBox('針對本廠商深度盡職調查', companyPrompt(c, meta))}`;
+}
+
+function mountLiveOffering(c: Company): void {
+  const btn = document.getElementById('live-off-btn') as HTMLButtonElement | null;
+  const out = document.getElementById('live-off-out') as HTMLElement | null;
+  if (!btn || !out || !c.kitchen_ids?.length) return;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    out.innerHTML = '<div class="state">查詢中…</div>';
+    try {
+      type Off = { SchoolId: number; SchoolName?: string; School?: string };
+      const lists = await Promise.all(c.kitchen_ids!.map((k) => fatrace<Off[]>(`/Offering/School/${k}`)));
+      const live = new Map<number, string>();
+      lists.flat().forEach((o) => live.set(o.SchoolId, o.SchoolName ?? o.School ?? `學校 ${o.SchoolId}`));
+      const known = new Set(c.served_schools.map((s) => s.school_id));
+      const added = [...live].filter(([id]) => !known.has(id));
+      const snap = c.nationwide_school_count;
+      out.innerHTML = `<div class="live-badge">🟢 即時抓自 fatraceschool.k12ea.gov.tw｜查詢時間 ${hhmmss()}</div>
+        <div class="callout"><p>即時全國供餐學校數：<b>${live.size}</b> 所${snap != null ? `（靜態快照 ${snap} 所）` : ''}</p>
+        <p>與靜態快照（臺北市／新北市 ${known.size} 所）相比，新增的臺北／新北以外或快照未收錄學校：<b>${added.length}</b> 所${added.length ? '<br>' + added.slice(0, 60).map(([, n]) => esc(n)).join('、') + (added.length > 60 ? '…' : '') : ''}</p></div>`;
+    } catch (e) {
+      out.innerHTML = liveError(e);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function mountCompany(c: Company): void {
+  mountLiveOffering(c);
+  bindCopyButtons();
+  const cityEl = document.getElementById('sv-city') as HTMLSelectElement;
+  const qEl = document.getElementById('sv-q') as HTMLInputElement;
+  const out = document.getElementById('sv-list') as HTMLElement;
+  const draw = () => {
+    const q = qEl.value.trim();
+    const l = c.served_schools.filter((s) => (cityEl.value === '全部' || s.city === cityEl.value) && (!q || s.name.includes(q)));
+    out.innerHTML = l.length
+      ? `<div class="count">共 ${l.length} 所</div>` + l.map((s) => `<a class="card row slim" href="#/school/${s.school_id}">
+          <div class="row-main"><div class="row-title">${esc(shortSchool(s.name, s.city, s.district))}</div>
+          <div>${cityBadge(s.city, s.district)}<span class="badge plain">${esc(s.role)}</span></div></div>
+          <div class="row-side">${s.days != null ? `${s.days} 個供餐日` : ''}</div></a>`).join('')
+      : '<div class="state">沒有符合的學校。</div>';
+  };
+  cityEl.onchange = draw; qEl.oninput = draw; draw();
+}
+
+/* ---------- ABOUT ---------- */
+function aboutView(meta: Meta): string {
+  const rows = meta.sources.map((s) => `<tr>
+    <td data-l="來源">${esc(s.name)}</td>
+    <td data-l="狀態"><span class="badge st-${s.status}">${STATUS_LABEL[s.status]}（${esc(s.status)}）</span></td>
+    <td class="r" data-l="筆數">${s.record_count}</td>
+    <td data-l="說明" class="muted">${esc(s.note)}</td>
+    <td>${ext(s.url, '官方網站')}</td></tr>`).join('');
+  return `
+    <section class="titlebar"><h1>資料來源與計分說明</h1></section>
+    <section class="prose">
+      <h2>評分如何計算（0–100 分）</h2>
+      <p>每間商業登記的團膳廠商或食材供應商，依公開資料機械計算分數，每個項目的得分與依據都會顯示在廠商頁面。</p>
+      <ul>
+        <li><b>合規與資格（約 40 分）</b>：具有效的食藥署登錄字號、團膳廠商是否填報 HACCP、經濟部公司登記狀態是否正常（核准設立）。</li>
+        <li><b>可追溯性（約 30 分）</b>：食材具「三章一Q」（CAS、有機、產銷履歷、食品追溯 QR Code）認證的比率、供應商統一編號有效比率、產地與批號填寫完整度。</li>
+        <li><b>公開紀錄訊號（30 分，從滿分扣除）</b>：近 24 個月已核實的違規、扣點、稽查不合格或食藥署不符合規定紀錄會扣分。</li>
+      </ul>
+      <p>色彩：<span class="pill good">≥ 80 良好</span> <span class="pill mid">60–79 普通</span> <span class="pill bad">&lt; 60 需留意</span> <span class="pill na">校內廚房不評分</span></p>
+      <p>學校自立廚房不是商業廠商，<b>不計算分數</b>，僅顯示其食材可追溯資料。</p>
+
+      <h2>資料來源與目前狀態</h2>
+      <p class="muted">以下表格由最新一次資料更新即時產生。「無法取得」表示該來源本次沒有資料，<b>不代表廠商沒有紀錄</b>。</p>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>來源</th><th>狀態</th><th class="r">筆數</th><th>說明</th><th>連結</th></tr></thead><tbody>${rows}</tbody></table></div>
+
+      <h2>臺北市與新北市開放資料差異</h2>
+      <ul>
+        <li><b>臺北市</b>：有「學校午餐營養探索樂園」公布廠商缺失與扣點紀錄，以及臺北市資料大平臺的食品抽驗／稽查資料。</li>
+        <li><b>新北市</b>：食品抽驗資料需透過新北市政府資料開放平臺取得，格式與更新頻率與臺北市不同，涵蓋度可能較低。</li>
+        <li>兩市的紀錄涵蓋度不同，因此同分的廠商在兩市的「公開紀錄訊號」意義並不完全相同。</li>
+        <li>比對方式：優先用統一編號；若僅能以名稱完全比對，頁面會明確標示「名稱完全比對（非統編）」，僅供參考。</li>
+      </ul>
+
+      <h2>免責聲明</h2>
+      <p>本站資料彙整自政府公開紀錄與開放資料，可能有延遲、缺漏或比對錯誤。分數與提醒僅為資訊整理，並非對廠商之法律認定、行政處分或品質保證；如有疑義請以主管機關公告為準。若發現資料錯誤，歡迎向本站維護者回報。</p>
+    </section>`;
+}
+
+/* ---------- boot ---------- */
+window.addEventListener('hashchange', () => { void route(); });
+void route();
