@@ -1,17 +1,14 @@
 name: Build and Deploy to GitHub Pages
 
+# Note: fatraceschool.k12ea.gov.tw returns HTTP 403 to GitHub-hosted US runner IPs,
+# and eatingright.tp.edu.tw/checkpo/ requires Taipei SSO login. Run data refreshes
+# locally in Taiwan (`uv run python -m pipeline.build --days 60 --full --ingredient-days 5`)
+# and push updated files under `site/public/data/` to `main`.
+
 on:
   push:
     branches: ["main"]
-  schedule:
-    # Weekly on Sunday 18:00 UTC (Monday 02:00 Taipei time)
-    - cron: "0 18 * * 0"
   workflow_dispatch:
-    inputs:
-      refresh_data:
-        description: "Run Python pipeline to refresh public data before building"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -27,19 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup uv
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_data)
-        uses: astral-sh/setup-uv@v5
-
-      - name: Refresh public data
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_data)
-        run: |
-          uv run python -m pipeline.build --days 60 --full --ingredient-days 5
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -52,7 +40,7 @@ jobs:
           npm run build
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site/dist
 
@@ -65,4 +53,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

@@ -37,9 +37,9 @@ npm run build    # build static bundle to site/dist/
 npm run preview  # preview built bundle locally
 ```
 
-## Automated Weekly Refresh
+## Deployment & Data Refresh
 
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) deploys `site/dist/` to GitHub Pages on every push to `main`, and runs a weekly scheduled data refresh (Monday 02:00 Taipei time) plus manual `workflow_dispatch`. Because `eatingright.tp.edu.tw/checkpo/` requires Taipei Education SSO login (`ldap.tp.edu.tw`), CI reuses the committed [`data/taipei_checkpo.json`](data/taipei_checkpo.json) snapshot rather than logging in automatically.
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and deploys `site/dist/` to GitHub Pages on every push to `main` and manual `workflow_dispatch`. Because `fatraceschool.k12ea.gov.tw` returns `HTTP 403` to GitHub-hosted US runner IPs and `eatingright.tp.edu.tw/checkpo/` requires Taipei Education SSO login (`ldap.tp.edu.tw`), run `pipeline.build` and `scripts/fetch_taipei_checkpo.py` from Taiwan and push the updated `data/` and `site/public/data/` files to `main`.
 
 ## Disclaimer & License
 
