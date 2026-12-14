@@ -19,7 +19,7 @@ from . import aggregate as agg
 from . import enrich, moe, records as rec
 from .http import Fetcher
 from .score import recent_flags, score_company
-from .util import iso, is_valid_fda_id, normalize_ubn, truthy_text
+from .util import iso, is_valid_fda_id, norm_name, normalize_ubn, truthy_text
 
 log = logging.getLogger("pipeline")
 ROOT = Path(__file__).resolve().parent.parent
@@ -281,6 +281,7 @@ def build(args) -> dict:
     record_results = rec.load_all(f)
     for r in record_results:
         sources_meta.append(r.meta())
+    checkpo = rec.load_taipei_checkpo()
     hyg = rec.load_hygiene(f)
     sources_meta.extend(r.meta() for r in hyg.sources)
     by_ubn, by_name = rec.index_records(record_results)
@@ -301,9 +302,14 @@ def build(args) -> dict:
             r = agg.rates(ss["lines"], ss["cert"], None, ss["origin_lot"])
         c.update(r)
         c["moea_status"] = (c["moea"] or {}).get("status")
+        c["taipei_demerits"] = rec.match_taipei_checkpo(
+            checkpo, [c["name"], (c["moea"] or {}).get("name")], primary_caterer
+        )
         c["records"] = rec.match_records(c["ubn"], c["name"], by_ubn, by_name, source_names)
+        c["records"].extend(rec.taipei_checkpo_records(c["taipei_demerits"], today))
+        c["records"].sort(key=lambda x: x.get("date") or "", reverse=True)
         c["hygiene"] = (rec.match_hygiene(hyg, [c["name"], (c["moea"] or {}).get("name")], sorted(c["fda_ids"] | ({c["fda_id"]} if c["fda_id"] else set())))
-                        if "caterer" in c["roles"] else None)
+                        if primary_caterer else None)
         res = score_company({**c, "roles": c["roles"]}, c["records"], today)
         c.update(score=res["score"], is_school_kitchen=res["is_school_kitchen"],
                  score_breakdown=res["score_breakdown"], flag_count=len(res["flags"]))
@@ -349,9 +355,11 @@ def build(args) -> dict:
             "tp_ntpc_school_count": len(c["served_schools"]),
             "nationwide_school_count": c["nationwide_school_count"], "flag_count": c["flag_count"],
             "news_count": len(c.get("news") or []), "cert_rate": _r(c["cert_rate"]),
+            "demerit_latest": _demerit_latest(c.get("taipei_demerits")),
         })
         write_json(out / "companies" / f"{c['key']}.json", company_detail(c, links.get(c["key"], []), len(chosen), args))
     write_json(out / "companies.json", companies_index)
+    write_json(out / "taipei_demerits.json", _build_taipei_demerits_output(checkpo, companies))
 
     schools_index = []
     for s in directory_list:
@@ -364,7 +372,8 @@ def build(args) -> dict:
         schools_index.append({
             "school_id": sid, "name": s["name"], "city": s["city"], "district": s["district"],
             "level": s.get("level", ""), "kitchen_mode": detail["kitchen_mode"], "crawled": crawled,
-            "caterers": [{"key": k["key"], "name": k["name"], "score": k["score"], "has_flags": k["has_flags"], "news_count": k.get("news_count", 0)}
+            "caterers": [{"key": k["key"], "name": k["name"], "score": k["score"], "has_flags": k["has_flags"],
+                          "news_count": k.get("news_count", 0), "demerit_latest": k.get("demerit_latest")}
                          for k in detail["caterers"]],
             "supplier_count": len(detail["suppliers"]), "cert_rate": detail["stats"]["cert_rate"],
             "avg_caterer_score": detail["stats"]["avg_caterer_score"],
@@ -393,6 +402,69 @@ def _r(v):
     return None if v is None else round(v, 3)
 
 
+def _demerit_latest(td: dict | None) -> dict | None:
+    if not td or not td.get("latest"):
+        return None
+    lat = td["latest"]
+    return {
+        "short_label": lat["short_label"],
+        "label": lat["label"],
+        "taipei_schools": lat["taipei_schools"],
+        "minor_avg": lat["minor_avg"],
+        "major_avg": lat["major_avg"],
+        "updated_at": lat["updated_at"],
+    }
+
+
+def _build_taipei_demerits_output(checkpo: dict | None, companies: dict[str, dict]) -> dict:
+    """Enrich checkpo semester tables with matched company_key, ubn, and score for the ranking page."""
+    if not checkpo:
+        return {"source": rec.CHECKPO_SOURCE_NAME, "source_url": rec.CHECKPO_URL, "fetched_at": None, "semesters": []}
+    matched_by_vendor: dict[str, dict] = {}
+    for c in companies.values():
+        td = c.get("taipei_demerits")
+        if not td:
+            continue
+        matched_by_vendor[norm_name(td["vendor_name"])] = {
+            "company_key": c["key"],
+            "ubn": c["ubn"],
+            "score": c["score"],
+            "match": td["match"],
+        }
+    semesters_out = []
+    for s in checkpo.get("semesters") or []:
+        vendors_out = []
+        for v in s.get("vendors") or []:
+            hit = matched_by_vendor.get(norm_name(v.get("name"))) or {}
+            vendors_out.append({
+                "name": v["name"],
+                "taipei_schools": int(v["taipei_schools"]),
+                "minor_avg": float(v["minor_avg"]),
+                "major_avg": float(v["major_avg"]),
+                "updated_at": v.get("updated_at"),
+                "company_key": hit.get("company_key"),
+                "ubn": hit.get("ubn"),
+                "score": hit.get("score"),
+                "match": hit.get("match"),
+            })
+        semesters_out.append({
+            "id": s.get("id"),
+            "academic_year": s.get("academic_year"),
+            "semester": s.get("semester"),
+            "label": s.get("label"),
+            "short_label": s.get("short_label"),
+            "start_date": s.get("start_date"),
+            "end_date": s.get("end_date"),
+            "vendors": vendors_out,
+        })
+    return {
+        "source": checkpo.get("source") or rec.CHECKPO_SOURCE_NAME,
+        "source_url": checkpo.get("source_url") or rec.CHECKPO_URL,
+        "fetched_at": checkpo.get("fetched_at"),
+        "semesters": semesters_out,
+    }
+
+
 def company_detail(c: dict, shared: list[dict], crawled_schools: int, args) -> dict:
     moea = c["moea"] or {}
     profile = {
@@ -419,7 +491,8 @@ def company_detail(c: dict, shared: list[dict], crawled_schools: int, args) -> d
                          "origin_lot_rate": _r(c["origin_lot_rate"]),
                          "ingredient_lines": c["caterer_stats"]["lines"] if "supplier" not in c["roles"] or "caterer" in c["roles"]
                          else c["supplier_stats"]["lines"]},
-        "flag_count": c["flag_count"], "records": c["records"], "pcc_tenders": c["pcc"],
+        "flag_count": c["flag_count"], "records": c["records"], "taipei_demerits": c.get("taipei_demerits"),
+        "pcc_tenders": c["pcc"],
         "news": c.get("news") or [], "news_count": len(c.get("news") or []),
         "shared_links": shared, "served_schools": c["served_schools"],
         "tp_ntpc_school_count": len(c["served_schools"]),
@@ -440,6 +513,7 @@ def school_detail(s, crawled, kdays, batches, kitchen_key, companies, pair_aggs,
             "kitchen_type_label": moe.KITCHEN_TYPE_LABELS.get(c["kitchen_type"], "未知"),
             "is_school_kitchen": c["is_school_kitchen"], "score": c["score"], "has_flags": c["flag_count"] > 0,
             "news_count": len(c.get("news") or []),
+            "demerit_latest": _demerit_latest(c.get("taipei_demerits")),
             "haccp": bool(c["haccp"]), "fda_id": c["fda_id"], "serving_days": len(days),
             "first_day": days[0], "last_day": days[-1], "address": c["address"],
         })

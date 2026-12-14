@@ -14,6 +14,7 @@ Search a school to view its catering firms (團膳廠商), school-run kitchens (
   - g0v Company Registry (`company.g0v.ronny.tw`) & g0v PCC lunch tenders (`pcc-api.openfun.app`)
   - TFDA Open Data (`data.fda.gov.tw`): HACCP factories (`28`), HACCP certificates (`17`), GHP ratings (`10`), Tier-2 QC (`192`), non-conforming imports (`52`)
   - Taipei Open Data (`data.taipei`): Catering GHP grades (`優`/`良`) and 112–113年 failed food sampling lists
+  - Taipei School Lunch Demerits (`data/taipei_checkpo.json`): 7-semester snapshot (`112-1` to `115-1`) from `eatingright.tp.edu.tw/checkpo/` (SSO-gated; refreshed manually)
 - **Live Browser Fetch**: One-click buttons on School and Caterer pages fetch today's menus and live served schools directly from `fatraceschool.k12ea.gov.tw` via CORS.
 - **Manual Check & AI Agent Prompts**: Pre-filled official links, exact-quoted Google News / `site:gov.tw` searches, and copy-paste prompts for both one-time deep research and weekly recurring monitors (Muse, GrokBot, Claude Duet).
 
@@ -25,6 +26,9 @@ uv run pytest
 uv run python -m pipeline.build --days 60 --sample 10
 uv run python -m pipeline.build --days 60 --full --ingredient-days 5
 
+# Optional: refresh Taipei checkpo demerit snapshot (opens Chrome for Taipei SSO login)
+uv run --with playwright python scripts/fetch_taipei_checkpo.py
+
 # Static web UI (Vite + TypeScript)
 cd site
 npm install
@@ -35,7 +39,7 @@ npm run preview  # preview built bundle locally
 
 ## Automated Weekly Refresh
 
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) deploys `site/dist/` to GitHub Pages on every push to `main`, and runs a weekly scheduled data refresh (Monday 02:00 Taipei time) plus manual `workflow_dispatch`.
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) deploys `site/dist/` to GitHub Pages on every push to `main`, and runs a weekly scheduled data refresh (Monday 02:00 Taipei time) plus manual `workflow_dispatch`. Because `eatingright.tp.edu.tw/checkpo/` requires Taipei Education SSO login (`ldap.tp.edu.tw`), CI reuses the committed [`data/taipei_checkpo.json`](data/taipei_checkpo.json) snapshot rather than logging in automatically.
 
 ## Disclaimer & License
 

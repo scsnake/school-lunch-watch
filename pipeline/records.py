@@ -16,11 +16,12 @@ import logging
 import os
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 from bs4 import BeautifulSoup
 
 from .http import Fetcher
-from .util import iso, norm_name, normalize_ubn, parse_date
+from .util import caterer_base_name, iso, norm_name, normalize_ubn, parse_date
 
 log = logging.getLogger("pipeline.records")
 
@@ -40,10 +41,14 @@ class SourceResult:
     record_count: int = 0
     note: str = ""
     records: list[dict] = field(default_factory=list)
+    requires_login: bool = False
 
     def meta(self) -> dict:
-        return {"id": self.id, "name": self.name, "url": self.url, "status": self.status,
-                "record_count": self.record_count, "note": self.note}
+        out = {"id": self.id, "name": self.name, "url": self.url, "status": self.status,
+               "record_count": self.record_count, "note": self.note}
+        if self.requires_login:
+            out["requires_login"] = True
+        return out
 
 
 def _pick(row: dict, keys) -> str | None:
@@ -161,11 +166,164 @@ def fetch_tfda(f: Fetcher) -> SourceResult:
     return res
 
 
+CHECKPO_SNAPSHOT = Path(__file__).resolve().parent.parent / "data" / "taipei_checkpo.json"
+CHECKPO_URL = "https://eatingright.tp.edu.tw/checkpo/index.php"
+CHECKPO_SOURCE_NAME = "臺北市學校午餐營養探索樂園（午餐記點查詢）"
+
+
+def demerit_deduction(minor_avg: float, major_avg: float) -> float:
+    """Calibrated score deduction per semester from per-school minor/major demerit averages."""
+    if minor_avg <= 0 and major_avg <= 0:
+        return 0.0
+    weighted = minor_avg + 3.0 * major_avg
+    return round(min(8.0, max(0.5, weighted * 2.5)), 1)
+
+
+def load_taipei_checkpo(path: Path | str | None = None) -> dict | None:
+    """Load the clean Taipei checkpo demerit snapshot JSON if present and non-empty."""
+    env_path = os.environ.get("SLW_CHECKPO_SNAPSHOT")
+    target = Path(path) if path is not None else (Path(env_path) if env_path else CHECKPO_SNAPSHOT)
+    if not target.exists():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        log.warning("failed to parse Taipei checkpo snapshot at %s", target)
+        return None
+    if not isinstance(data, dict) or not data.get("semesters"):
+        return None
+    return data
+
+
+def match_taipei_checkpo(snapshot: dict | None, names: list[str | None], is_caterer: bool) -> dict | None:
+    """Match a caterer against the Taipei checkpo snapshot (exact norm_name first, then base name)."""
+    if not is_caterer or not snapshot:
+        return None
+    sems = snapshot.get("semesters") or []
+    clean_names = [n for n in names if n]
+    if not clean_names or not sems:
+        return None
+
+    exact_targets = {norm_name(n) for n in clean_names if norm_name(n)}
+    base_targets = {caterer_base_name(n) for n in clean_names if caterer_base_name(n)}
+
+    matched_vendor: str | None = None
+    match_kind: str | None = None
+    for s in sems:
+        for v in s.get("vendors") or []:
+            vname = str(v.get("name") or "").strip()
+            if vname and norm_name(vname) in exact_targets:
+                matched_vendor = vname
+                match_kind = "name_exact"
+                break
+        if matched_vendor:
+            break
+
+    if not matched_vendor:
+        for s in sems:
+            for v in s.get("vendors") or []:
+                vname = str(v.get("name") or "").strip()
+                if vname and caterer_base_name(vname) in base_targets:
+                    matched_vendor = vname
+                    match_kind = "name_base"
+                    break
+            if matched_vendor:
+                break
+
+    if not matched_vendor or not match_kind:
+        return None
+
+    target_norm = norm_name(matched_vendor)
+    rows: list[dict] = []
+    for s in sems:
+        for v in s.get("vendors") or []:
+            if norm_name(v.get("name")) != target_norm:
+                continue
+            rows.append({
+                "id": s.get("id"),
+                "academic_year": s.get("academic_year"),
+                "semester": s.get("semester"),
+                "label": s.get("label"),
+                "short_label": s.get("short_label"),
+                "start_date": s.get("start_date"),
+                "end_date": s.get("end_date"),
+                "taipei_schools": int(v.get("taipei_schools") or 0),
+                "minor_avg": float(v.get("minor_avg") or 0.0),
+                "major_avg": float(v.get("major_avg") or 0.0),
+                "updated_at": v.get("updated_at"),
+            })
+            break
+
+    if not rows:
+        return None
+    return {
+        "vendor_name": matched_vendor,
+        "match": match_kind,
+        "fetched_at": snapshot.get("fetched_at"),
+        "latest": rows[0],
+        "semesters": rows,
+    }
+
+
+def taipei_checkpo_records(matched: dict | None, today: date) -> list[dict]:
+    """Convert matched checkpo semester rows with demerits (>0) into verified score-deducting records."""
+    if not matched:
+        return []
+    out: list[dict] = []
+    for s in matched.get("semesters") or []:
+        minor = float(s.get("minor_avg") or 0.0)
+        major = float(s.get("major_avg") or 0.0)
+        if minor <= 0 and major <= 0:
+            continue
+        d = parse_date(s.get("updated_at")) or parse_date(s.get("end_date"))
+        if d is not None and d > today:
+            d = today
+        pts = demerit_deduction(minor, major)
+        out.append({
+            "source": "eatingright",
+            "source_name": CHECKPO_SOURCE_NAME,
+            "kind": "taipei_demerit",
+            "date": iso(d),
+            "title": f"{s['label']}：平均每校記小點 {minor:.1f}、記大點 {major:.1f}（供餐 {s['taipei_schools']} 校）",
+            "url": CHECKPO_URL,
+            "points": pts,
+            "match": matched["match"],
+            "verified": True,
+        })
+    return out
+
+
 def fetch_eatingright(f: Fetcher) -> SourceResult:
-    """Taipei 學校午餐 demerit pages. Parses HTML tables with vendor + demerit columns."""
+    """Taipei 學校午餐 demerit source: uses committed SSO snapshot when available."""
+    if not os.environ.get("SLW_EATINGRIGHT_URL"):
+        snap = load_taipei_checkpo()
+        if snap:
+            sems = snap.get("semesters") or []
+            total_rows = sum(len(s.get("vendors") or []) for s in sems)
+            nonzero_rows = sum(
+                1 for s in sems for v in (s.get("vendors") or [])
+                if float(v.get("minor_avg") or 0) > 0 or float(v.get("major_avg") or 0) > 0
+            )
+            n_vendors = len({v.get("name") for s in sems for v in (s.get("vendors") or []) if v.get("name")})
+            newest = sems[0].get("short_label") or sems[0].get("label")
+            oldest = sems[-1].get("short_label") or sems[-1].get("label")
+            fetched_date = str(snap.get("fetched_at") or "")[:10] or "未知"
+            return SourceResult(
+                "eatingright",
+                CHECKPO_SOURCE_NAME,
+                CHECKPO_URL,
+                status="ok",
+                record_count=total_rows,
+                note=(f"手動 SSO 快照（更新於 {fetched_date}）：涵蓋 {oldest} 至 {newest} 共 {len(sems)} 學期、"
+                      f"{n_vendors} 家廠商、{total_rows} 筆學期紀錄（{nonzero_rows} 筆有記點）；"
+                      "須以臺北市校園單一身分登入本機更新，CI 無法自動抓取。"),
+                records=[],
+                requires_login=True,
+            )
     url = os.environ.get("SLW_EATINGRIGHT_URL", "https://eatingright.tp.edu.tw/")
     res = _fetch_generic(f, "eatingright", "臺北市學校午餐營養探索樂園（廠商缺失／扣點）", url,
                          "taipei_demerit", 5, html=True, home="https://eatingright.tp.edu.tw/")
+    res.requires_login = True
     if res.status in ("ok", "partial"):
         usable = [r for r in res.records if r["name"]]
         res.records = usable
@@ -222,7 +380,7 @@ def fetch_taipei_sampling(f: Fetcher) -> SourceResult:
     records, skipped = normalize_rows(fails, "taipei_sampling", home, "taipei_sampling_fail", 4, name_keys=("_place",))
     res.records, res.record_count = records, len(records)
     res.status = "partial" if (errs or skipped) else "ok"
-    res.note = (f"共 {len(rows)} 列（112、113年），不合格 {len(fails)} 列；以抽驗地點店名完全比對（name_exact）"
+    res.note = (f"共 {len(rows)} 列（112、113年），不合格 {len(fails)} 列；以抽驗地點店名完全比對（name_exact）；114–115年資料尚未於 data.taipei 上架"
                 + (f"；失敗：{'、'.join(errs)}" if errs else ""))
     return res
 

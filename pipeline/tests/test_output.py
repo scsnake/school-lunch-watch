@@ -50,6 +50,20 @@ def _fake_moe(monkeypatch, today):
         "tfda_haccp_cert": [], "tfda_ghp": [], "tfda_tier2_qc": [], "taipei_ghp": []}))
     monkeypatch.setattr(records, "load_all", lambda f: [
         records.SourceResult("tfda", "TFDA", "u", "unavailable", 0, "offline test")])
+    monkeypatch.setattr(records, "load_taipei_checkpo", lambda path=None: {
+        "source": "臺北市學校午餐營養探索樂園（午餐記點查詢）",
+        "source_url": "https://eatingright.tp.edu.tw/checkpo/index.php",
+        "fetched_at": "2026-12-14T13:40:07+00:00",
+        "semesters": [{
+            "id": 11, "academic_year": 115, "semester": 1,
+            "label": "115學年度 第1學期", "short_label": "115-1",
+            "start_date": "2026-08-31", "end_date": today.isoformat(),
+            "vendors": [{
+                "name": "雙翼食品有限公司", "taipei_schools": 5,
+                "minor_avg": 0.4, "major_avg": 0.0, "updated_at": today.isoformat(),
+            }],
+        }],
+    })
 
 
 def test_build_output_schema(tmp_path, monkeypatch):
@@ -67,9 +81,14 @@ def test_build_output_schema(tmp_path, monkeypatch):
     assert detail["nationwide_school_count"] == 3 and detail["tp_ntpc_school_count"] == 2  # 777 not in directory
     assert detail["kitchen_ids"] == [10] and "qualifier" in detail and "fda_ids" in detail
     assert detail["hygiene"]["haccp_factory"]["matched"] and detail["hygiene"]["haccp_factory"]["match"] == "name_exact"
+    assert detail["taipei_demerits"]["latest"]["minor_avg"] == 0.4
+    assert detail["score"] == 99  # 100 - demerit_deduction(0.4, 0.0)
     assert any("食藥署" in r["detail"] for r in detail["score_breakdown"] if r["label"] == "HACCP")
+    dem_out = json.loads((tmp_path / "out/taipei_demerits.json").read_text())
+    assert dem_out["semesters"][0]["vendors"][0]["company_key"] == "25036878"
     sup = json.loads((tmp_path / "out/companies/54100343.json").read_text())
     assert {s["school_id"] for s in sup["served_schools"]} == {1, 2}
+    assert sup["taipei_demerits"] is None
     school2 = json.loads((tmp_path / "out/schools/2.json").read_text())
     assert school2["kitchen_mode"] == "團膳＋自立廚房" and len(school2["recent_menus"]) == 3
 

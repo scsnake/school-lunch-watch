@@ -13,10 +13,13 @@ COMPANY_IDX_KEYS = {"key", "ubn", "name", "roles", "score", "is_school_kitchen",
                     "tp_ntpc_school_count", "nationwide_school_count", "flag_count", "cert_rate"}
 SCHOOL_KEYS = {"school_id", "name", "city", "district", "kitchen_mode", "caterers", "suppliers", "recent_menus", "stats"}
 COMPANY_KEYS = {"key", "name", "ubn", "roles", "score", "is_school_kitchen", "score_breakdown", "profile",
-                "flag_count", "records", "pcc_tenders", "shared_links", "served_schools", "nationwide_school_count",
-                "kitchen_ids", "qualifier", "nutritionist", "chef", "fda_ids", "hygiene"}
+                "flag_count", "records", "taipei_demerits", "pcc_tenders", "shared_links", "served_schools",
+                "nationwide_school_count", "kitchen_ids", "qualifier", "nutritionist", "chef", "fda_ids", "hygiene"}
 HYGIENE_KEYS = {"haccp_factory", "haccp_cert", "tier2_qc", "ghp_grades"}
 BREAKDOWN_KEYS = {"label", "points", "max_points", "detail"}
+DEMERIT_DOC_KEYS = {"source_url", "fetched_at", "semesters"}
+DEMERIT_SEM_KEYS = {"id", "label", "short_label", "vendors"}
+DEMERIT_VENDOR_KEYS = {"name", "taipei_schools", "minor_avg", "major_avg"}
 STATUSES = {"ok", "partial", "unavailable"}
 
 
@@ -74,4 +77,16 @@ def validate_dir(data_dir: Path | str) -> list[str]:
             _need(errors, f"companies/{p.name} breakdown", row, BREAKDOWN_KEYS)
         if obj.get("score") is not None and not obj.get("score_breakdown"):
             errors.append(f"companies/{p.name}: scored company without breakdown")
+    dem_path = d / "taipei_demerits.json"
+    if dem_path.exists():
+        dem = json.loads(dem_path.read_text(encoding="utf-8"))
+        _need(errors, "taipei_demerits.json", dem, DEMERIT_DOC_KEYS)
+        sems = dem.get("semesters")
+        if not isinstance(sems, list):
+            errors.append("taipei_demerits.json: semesters must be a list")
+        else:
+            for sem in sems:
+                _need(errors, f"taipei_demerits semester {sem.get('short_label')}", sem, DEMERIT_SEM_KEYS)
+                for v in sem.get("vendors") or []:
+                    _need(errors, f"taipei_demerits {sem.get('short_label')} {v.get('name')}", v, DEMERIT_VENDOR_KEYS)
     return errors

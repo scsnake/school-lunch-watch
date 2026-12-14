@@ -1,6 +1,7 @@
 import './style.css';
 import type {
   Meta, SchoolIdx, CompanyIdx, School, Company, Role, SourceStatus, Hygiene,
+  DemeritLatest, TaipeiDemeritsDataset,
 } from './types';
 
 /* ---------- helpers ---------- */
@@ -27,6 +28,7 @@ const ROLE_LABEL: Record<Role, string> = {
 const STATUS_LABEL: Record<SourceStatus, string> = { ok: '正常', partial: '部分可用', unavailable: '無法取得' };
 const MATCH_LABEL: Record<string, string> = {
   name_exact: '名稱完全比對（非統編）',
+  name_base: '公司主體名稱比對（去公司型態／駐校尾碼）',
   ubn: '統一編號比對',
   fda_id: '食藥署登錄字號比對',
   name_address: '名稱＋地址比對',
@@ -34,6 +36,7 @@ const MATCH_LABEL: Record<string, string> = {
 };
 const KIND_LABEL: Record<string, string> = {
   tfda_nonconforming: '食藥署：不符合規定食品',
+  taipei_demerit: '臺北市午餐團膳記點',
   demerit: '學校午餐扣點／缺失',
   inspection: '衛生稽查／抽驗',
   taipei_sampling_fail: '臺北市食品抽驗不合格',
@@ -69,8 +72,38 @@ const newsBadge = (n: number | null | undefined, jump?: { href?: string; targetI
   return `<span class="badge news" title="Google News 近一年食安／團膳相關新聞">📰 ${n} 則相關新聞</span>`;
 };
 
+const demeritBadge = (d: DemeritLatest | null | undefined, jump?: { href?: string; targetId?: string }): string => {
+  if (!d) return '';
+  const minor = d.minor_avg.toFixed(1);
+  const major = d.major_avg.toFixed(1);
+  let cls = 'demerit-zero';
+  let text = `✅ 北市${d.short_label} 零記點`;
+  if (d.major_avg > 0) {
+    cls = 'demerit-major';
+    text = `🚨 北市${d.short_label} 小${minor}／大${major}`;
+  } else if (d.minor_avg >= 1.0) {
+    cls = 'demerit-high';
+    text = `⚠️ 北市${d.short_label} 小點 ${minor}`;
+  } else if (d.minor_avg > 0) {
+    cls = 'demerit-low';
+    text = `📋 北市${d.short_label} 小點 ${minor}`;
+  }
+  const tip = `${d.label}（臺北市供餐 ${d.taipei_schools} 校）：平均每校記小點 ${minor}、記大點 ${major}`;
+  if (jump?.targetId) {
+    return `<button type="button" class="badge ${cls} demerit-jump" data-jump="${esc(jump.targetId)}" title="${esc(tip)}">${esc(text)} ↓</button>`;
+  }
+  if (jump?.href) {
+    return `<a class="badge ${cls} demerit-jump" href="${jump.href}" title="${esc(tip)}">${esc(text)} →</a>`;
+  }
+  return `<span class="badge ${cls}" title="${esc(tip)}">${esc(text)}</span>`;
+};
+
 const levelBadge = (lv: string | null | undefined): string =>
   lv ? `<span class="badge plain">${esc(lv)}</span>` : '';
+
+const isLoginSource = (s: { id?: string; requires_login?: boolean }): boolean =>
+  Boolean(s.requires_login || s.id === 'eatingright');
+const LOGIN_BADGE = '<span class="badge auth-req" title="原始網站須以臺北市校園單一簽入（ldap.tp.edu.tw）登入，由維護者於本機擷取快照">🔐 需登入（手動快照）</span>';
 
 const cityBadge = (city: string, district: string): string =>
   `<span class="badge city">${esc(city)}${district ? '・' + esc(district) : ''}</span>`;
@@ -106,12 +139,12 @@ function shell(meta: Meta | null, active: string, body: string): string {
   return `
   <header class="topbar"><div class="wrap bar">
     <a class="brand" href="#/">🍱 雙北校園營養午餐透明網</a>
-    <nav>${nav('#/', '首頁查詢', 'home')}${nav('#/?tab=companies&reset=1', '廠商總覽', 'companies')}${nav('#/about', '資料來源與計分說明', 'about')}</nav>
+    <nav>${nav('#/', '首頁查詢', 'home')}${nav('#/?tab=companies&reset=1', '廠商總覽', 'companies')}${nav('#/taipei-demerits', '臺北市記點排行', 'demerits')}${nav('#/about', '資料來源與計分說明', 'about')}</nav>
   </div></header>
   <main class="wrap">${body}</main>
   <footer class="footer"><div class="wrap">
     ${footer}
-    <p>本站資料彙整自政府公開紀錄（教育部午餐食材登錄平臺、經濟部商工登記、政府電子採購網、食藥署等），僅供參考，不構成對任何廠商的法律認定或建議；評分為依公開資料機械計算，缺漏的來源不代表廠商無違規。</p>
+    <p>本站資料彙整自政府公開紀錄（教育部午餐食材登錄平臺、經濟部商工登記、政府電子採購網、食藥署等）及標示「🔐 需登入（手動快照）」之登入限定來源（臺北市午餐記點查詢），僅供參考，不構成對任何廠商的法律認定或建議；評分為依上述資料機械計算，缺漏的來源不代表廠商無違規。</p>
   </div></footer>`;
 }
 
@@ -124,7 +157,7 @@ function render(html: string): void {
 }
 
 /* ---------- routing ---------- */
-interface Route { name: 'home' | 'school' | 'company' | 'about' | 'notfound'; param?: string; query: URLSearchParams }
+interface Route { name: 'home' | 'school' | 'company' | 'demerits' | 'about' | 'notfound'; param?: string; query: URLSearchParams }
 
 function parseRoute(): Route {
   const raw = location.hash.replace(/^#/, '') || '/';
@@ -134,6 +167,7 @@ function parseRoute(): Route {
   if (parts.length === 0) return { name: 'home', query };
   if (parts[0] === 'school' && parts[1]) return { name: 'school', param: decodeURIComponent(parts[1]), query };
   if (parts[0] === 'company' && parts[1]) return { name: 'company', param: decodeURIComponent(parts[1]), query };
+  if (parts[0] === 'taipei-demerits') return { name: 'demerits', query };
   if (parts[0] === 'about') return { name: 'about', query };
   return { name: 'notfound', query };
 }
@@ -165,6 +199,15 @@ async function route(): Promise<void> {
       if (token !== navToken) return;
       body = c ? companyView(c, meta) : notFound('找不到這間廠商的資料。');
       if (c) after = () => mountCompany(c, r.query.get('section'));
+    } else if (r.name === 'demerits') {
+      const dem = await getJSON<TaipeiDemeritsDataset>('taipei_demerits.json').catch(() => null);
+      if (token !== navToken) return;
+      if (dem) {
+        body = taipeiDemeritsView(dem, meta);
+        after = () => mountTaipeiDemerits(dem);
+      } else {
+        body = notFound('尚未產生臺北市午餐記點快照資料。');
+      }
     } else if (r.name === 'about') {
       body = aboutView(meta);
     } else {
@@ -188,6 +231,7 @@ function pageTitle(r: Route): string {
     case 'home': return r.query.get('tab') === 'companies' ? '廠商總覽' : '首頁查詢';
     case 'school': return '學校供餐資料';
     case 'company': return '廠商檔案';
+    case 'demerits': return '臺北市團膳記點排行';
     case 'about': return '資料來源與計分說明';
     default: return '找不到頁面';
   }
@@ -315,7 +359,7 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
 
     const schoolCard = (s: SchoolIdx): string => {
       const cat = s.caterers.length
-        ? s.caterers.map((c) => `<span class="mini">${esc(c.name)} ${scorePill(c.score)}${c.has_flags ? ' <span title="有提醒">⚠️</span>' : ''}${c.news_count ? ` <span title="近一年有 ${c.news_count} 則食安相關新聞">📰${c.news_count}</span>` : ''}</span>`).join('')
+        ? s.caterers.map((c) => `<span class="mini">${esc(c.name)} ${scorePill(c.score)}${demeritBadge(c.demerit_latest)}${c.has_flags ? ' <span title="有提醒">⚠️</span>' : ''}${c.news_count ? ` <span title="近一年有 ${c.news_count} 則食安相關新聞">📰${c.news_count}</span>` : ''}</span>`).join('')
         : '<span class="muted">尚無供餐單位資料</span>';
       return `<a class="card row" href="#/school/${s.school_id}">
         <div class="row-main">
@@ -338,7 +382,7 @@ function home(meta: Meta, schools: SchoolIdx[], companies: CompanyIdx[], query: 
         <div class="row-main">
           <div class="row-title">${esc(c.name)}</div>
           <div>${roleBadges(c.roles)}${c.ubn ? `<span class="badge plain">統編 ${esc(c.ubn)}</span>` : ''}</div>
-          <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count)}</div>
+          <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${demeritBadge(c.demerit_latest)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count)}</div>
           <div class="muted">${count}</div>
         </div>
         <div class="row-side score-side">${scoreBlock}</div>
@@ -519,12 +563,16 @@ function companyPrompt(c: Company, meta: Meta): string {
   const ubn = c.ubn ?? p.ubn ?? '無';
   const roleText = c.roles.map((r) => ROLE_LABEL[r] ?? r).join('／');
   const haccpText = c.hygiene?.haccp_factory?.matched ? '食藥署 HACCP 餐盒工廠名單有收錄' : (p.haccp ? '教育部平臺有填報' : '公開名單未查得');
+  const demLat = c.taipei_demerits?.latest;
+  const demLine = demLat
+    ? `\n- 臺北市午餐記點（${demLat.label}，供餐 ${demLat.taipei_schools} 校）：平均每校記小點 ${demLat.minor_avg.toFixed(1)}、記大點 ${demLat.major_avg.toFixed(1)}`
+    : '';
   return `請幫我針對臺灣學校營養午餐相關廠商「${c.name}」（角色：${roleText}；統一編號：${ubn}；食藥署登錄字號：${p.fda_id ?? '無'}）做一份客觀、重證據的家長盡職調查報告（請使用繁體中文 zh-TW，並附上來源連結與日期）。
 
 【目前靜態快照資訊（抓取時間：${fetchedAt(meta)}，期間：${meta.period_start}～${meta.period_end}）】
 - 經濟部登記狀態：${p.moea_status ?? '未知'}；地址：${trimAddr(p.address) || '未知'}；負責人：${p.representative ?? '未知'}
 - HACCP 狀態：${haccpText}；雙北供餐／供貨學校數：${c.tp_ntpc_school_count} 所${c.nationwide_school_count != null ? `（全國 ${c.nationwide_school_count} 所）` : ''}
-- 目前站內公開紀錄提醒數：${c.flag_count} 則
+- 目前站內公開紀錄提醒數：${c.flag_count} 則${demLine}
 
 【請協助查核以下來源】
 1. 食藥署「食品查核及檢驗資訊平台」（fda.gov.tw/Testing）：GHP 稽查、抽驗不合格與食安法裁罰紀錄。
@@ -545,7 +593,7 @@ function schoolView(s: School, meta: Meta): string {
       : scorePill(c.score);
     return `<div class="card caterer">
       <div class="caterer-head"><h3>${esc(c.name)}</h3>${badge}</div>
-      <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${c.has_flags ? '<span class="badge warn">⚠️ 有提醒</span>' : ''}${newsBadge(c.news_count, { href: `#/company/${encodeURIComponent(c.key)}?section=news` })}</div>
+      <div>${c.is_school_kitchen ? '' : haccpBadge(c.haccp) + fdaBadge(c.fda_id)}${demeritBadge(c.demerit_latest, { href: `#/company/${encodeURIComponent(c.key)}?section=demerits` })}${c.has_flags ? '<span class="badge warn">⚠️ 有提醒</span>' : ''}${newsBadge(c.news_count, { href: `#/company/${encodeURIComponent(c.key)}?section=news` })}</div>
       <dl class="kv">
         ${c.kitchen_type_label ? `<dt>廚房類型</dt><dd>${esc(c.kitchen_type_label)}</dd>` : ''}
         ${c.fda_id ? `<dt>食藥署登錄字號</dt><dd>${esc(c.fda_id)}</dd>` : ''}
@@ -765,6 +813,38 @@ function hygieneSection(c: Company): string {
   </section>`;
 }
 
+function taipeiDemeritsSection(c: Company): string {
+  const td = c.taipei_demerits;
+  if (!td || !td.semesters.length) return '';
+  const fetched = td.fetched_at
+    ? new Date(td.fetched_at).toLocaleDateString('zh-TW')
+    : '未知';
+  const rows = td.semesters.map((s) => {
+    const minorCls = s.minor_avg >= 1.0 ? 'demerit-num-high' : '';
+    const majorCls = s.major_avg > 0 ? 'demerit-num-major' : '';
+    return `<tr>
+      <td data-l="學期"><b>${esc(s.label)}</b></td>
+      <td data-l="期間" class="muted">${esc(s.start_date ?? '—')} ～ ${esc(s.end_date ?? '—')}</td>
+      <td class="r" data-l="臺北市供餐校數">${s.taipei_schools}</td>
+      <td class="r ${minorCls}" data-l="平均1校記小點"><b>${s.minor_avg.toFixed(1)}</b></td>
+      <td class="r ${majorCls}" data-l="平均1校記大點"><b>${s.major_avg.toFixed(1)}</b></td>
+      <td data-l="更新日期">${esc(s.updated_at ?? '—')}</td>
+    </tr>`;
+  }).join('');
+  return `<section id="taipei-demerits-section" class="jump-block">
+    <div class="h2-row">
+      <h2>臺北市午餐團膳廠商平均缺失記點紀錄（${td.semesters.length} 學期）</h2>
+      <a class="btn sm" href="#/taipei-demerits">查看全市 18 家記點排行 →</a>
+    </div>
+    <p class="muted">來源：${ext('https://eatingright.tp.edu.tw/checkpo/index.php', '臺北市學校午餐記點查詢')} ${LOGIN_BADGE}｜快照擷取日期：${esc(fetched)}｜表列廠商名稱：<b>${esc(td.vendor_name)}</b> <span class="badge plain">${esc(MATCH_LABEL[td.match] ?? td.match)}</span></p>
+    <div class="table-wrap"><table class="tbl">
+      <thead><tr><th>學期</th><th>學期期間</th><th class="r">臺北市供餐校數</th><th class="r">平均1校記小點</th><th class="r">平均1校記大點</th><th>更新日期</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <p class="muted snap-note">說明：「平均 1 校記點數 ＝ 該學期總記點數 ÷ 臺北市供餐學校數」；本系統須以臺北市校園單一簽入帳號於本機更新，不列入 GitHub Actions 每週自動抓取。</p>
+  </section>`;
+}
+
 function companyView(c: Company, meta: Meta): string {
   const p = c.profile;
   const kv = (k: string, v: string | null | undefined) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
@@ -785,14 +865,17 @@ function companyView(c: Company, meta: Meta): string {
     }).join('')}</tbody></table>` : '';
 
   const unavailable = meta.sources.filter((s) => s.status !== 'ok');
-  const okSrc = meta.sources.filter((s) => s.status === 'ok');
+  const okPublic = meta.sources.filter((s) => s.status === 'ok' && !isLoginSource(s));
+  const okLogin = meta.sources.filter((s) => s.status === 'ok' && isLoginSource(s));
   const coverage = `<div class="callout">
     <h3>資料涵蓋範圍與抓取時間</h3>
     <p><b>靜態資料抓取時間：</b>${esc(fetchedAt(meta))}（涵蓋期間：${esc(meta.period_start)} ～ ${esc(meta.period_end)}，共 ${meta.days} 日）</p>
     ${c.coverage_note ? `<p>${esc(c.coverage_note)}</p>` : ''}
-    <p><b>已取得的公開紀錄來源：</b>${okSrc.map((s) => esc(s.name)).join('、') || '無'}。</p>
+    <p><b>已取得的公開紀錄來源：</b>${okPublic.map((s) => esc(s.name)).join('、') || '無'}。</p>
+    ${okLogin.length ? `<p><b>已取得之需登入來源（手動快照）：</b></p>
+    <ul class="src-reasons">${okLogin.map((s) => `<li>${LOGIN_BADGE} <b>${ext(s.url, s.name) || esc(s.name)}</b>：${esc(s.note)}</li>`).join('')}</ul>` : ''}
     ${unavailable.length ? `<p><b>目前無法取得或僅部分可用之來源與原因：</b></p>
-    <ul class="src-reasons">${unavailable.map((s) => `<li><b>${ext(s.url, s.name) || esc(s.name)}</b>（${STATUS_LABEL[s.status]}）：${esc(s.note)}</li>`).join('')}</ul>
+    <ul class="src-reasons">${unavailable.map((s) => `<li>${isLoginSource(s) ? `${LOGIN_BADGE} ` : ''}<b>${ext(s.url, s.name) || esc(s.name)}</b>（${STATUS_LABEL[s.status]}）：${esc(s.note)}</li>`).join('')}</ul>
     <p class="muted">這些來源缺漏時，「公開紀錄訊號」可能偏高；<b>沒有紀錄不等於沒有違規</b>。請利用下方「手動查證」按鈕或 AI 調查提示詞進行補充查核。</p>` : ''}
   </div>`;
 
@@ -813,7 +896,7 @@ function companyView(c: Company, meta: Meta): string {
       <a class="vlink primary" href="https://www.google.com/search?q=${encodeURIComponent(gGovQ)}" target="_blank" rel="noopener noreferrer">🏛️ Google 政府網站公告查證 (gov.tw) ↗</a>
       <a class="vlink" href="https://www.fda.gov.tw/Testing/index.aspx" target="_blank" rel="noopener noreferrer">食藥署 食品查核及檢驗平台 ↗</a>
       <a class="vlink" href="https://imap.health.gov.taipei/" target="_blank" rel="noopener noreferrer">臺北市食藥粧網路地圖 iMAP ↗</a>
-      <a class="vlink" href="https://eatingright.tp.edu.tw/" target="_blank" rel="noopener noreferrer">臺北市學校午餐營養探索樂園 ↗</a>
+      <a class="vlink" href="https://eatingright.tp.edu.tw/checkpo/index.php" target="_blank" rel="noopener noreferrer">臺北市午餐記點查詢（需校園 SSO 登入） ↗</a>
       <a class="vlink" href="https://www.health.ntpc.gov.tw/" target="_blank" rel="noopener noreferrer">新北市衛生局 食品查驗公告 ↗</a>
       <a class="vlink" href="https://pcc.g0v.ronny.tw/tender/search?query=${encodeURIComponent(c.name)}" target="_blank" rel="noopener noreferrer">g0v 政府標案查詢（已帶入廠名） ↗</a>
       ${ubnVal ? `<a class="vlink" href="https://company.g0v.ronny.tw/id/${encodeURIComponent(ubnVal)}" target="_blank" rel="noopener noreferrer">g0v 公司登記（已帶入統編） ↗</a>` : ''}
@@ -826,7 +909,7 @@ function companyView(c: Company, meta: Meta): string {
         ${r.match ? `<span class="badge plain">${esc(MATCH_LABEL[r.match] ?? r.match)}</span>` : ''}
         ${r.verified === false ? '<span class="badge off">未核實</span>' : ''}</div>
         <div>${esc(r.title)}${r.points ? `　<span class="muted">（扣 ${r.points} 分）</span>` : ''}</div>
-        <div class="muted">來源：${esc(r.source_name)} ${ext(r.url, '原始資料')}</div></li>`).join('')}</ul>`
+        <div class="muted">來源：${esc(r.source_name)}${r.source === 'eatingright' ? ` ${LOGIN_BADGE}` : ''} ${ext(r.url, '原始資料')}</div></li>`).join('')}</ul>`
     : '<p class="muted">未找到符合的公開違規／抽驗紀錄（請參考上方資料涵蓋範圍）。</p>';
 
   const shared = c.shared_links.length
@@ -847,7 +930,7 @@ function companyView(c: Company, meta: Meta): string {
     <nav class="crumb"><a href="#/">首頁查詢</a> › <span>${esc(c.name)}</span></nav>
     <section class="titlebar">
       <h1>${esc(c.name)}</h1>
-      <div class="badge-row">${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp || c.hygiene?.haccp_factory?.matched || c.hygiene?.haccp_cert?.matched) + fdaBadge(p.fda_id)}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count, { targetId: 'news-section' })}<button type="button" class="badge jump-schools" data-jump="served-schools-section" title="點擊跳至供餐／供貨學校清單">🏫 反查供餐／供貨學校（${c.tp_ntpc_school_count} 所）↓</button></div>
+      <div class="badge-row">${roleBadges(c.roles)}${c.is_school_kitchen ? '' : haccpBadge(p.haccp || c.hygiene?.haccp_factory?.matched || c.hygiene?.haccp_cert?.matched) + fdaBadge(p.fda_id)}${demeritBadge(c.taipei_demerits?.latest, { targetId: 'taipei-demerits-section' })}${c.flag_count > 0 ? `<span class="badge warn">⚠️ ${c.flag_count} 則提醒</span>` : ''}${newsBadge(c.news_count, { targetId: 'news-section' })}<button type="button" class="badge jump-schools" data-jump="served-schools-section" title="點擊跳至供餐／供貨學校清單">🏫 反查供餐／供貨學校（${c.tp_ntpc_school_count} 所）↓</button></div>
       <dl class="kv wide">
         ${kv('統一編號', c.ubn ?? p.ubn)}${kv('食藥署登錄字號', p.fda_id)}${kv('經濟部登記狀態', p.moea_status)}
         ${kv('資本額', p.capital ? `新臺幣 ${p.capital} 元` : null)}${kv('登記地址', trimAddr(p.address))}${kv('負責人', p.representative)}
@@ -861,6 +944,7 @@ function companyView(c: Company, meta: Meta): string {
       <div class="score-grid">${scoreBox}<div>${breakdown || ''}</div></div>
       ${coverage}
     </section>
+    ${taipeiDemeritsSection(c)}
     ${c.roles.includes('caterer') ? hygieneSection(c) : ''}
 
     <section>
@@ -934,6 +1018,7 @@ function mountCompany(c: Company, section?: string | null): void {
       if (id) scrollToSection(id);
     };
   });
+  if (section === 'demerits') setTimeout(() => scrollToSection('taipei-demerits-section'), 80);
   if (section === 'news') setTimeout(() => scrollToSection('news-section'), 80);
   if (section === 'schools') setTimeout(() => scrollToSection('served-schools-section'), 80);
   const cityEl = document.getElementById('sv-city') as HTMLSelectElement;
@@ -956,10 +1041,159 @@ function mountCompany(c: Company, section?: string | null): void {
   cityEl.onchange = draw; lvEl.onchange = draw; qEl.oninput = draw; draw();
 }
 
+/* ---------- TAIPEI DEMERITS ---------- */
+function taipeiDemeritsView(data: TaipeiDemeritsDataset, meta: Meta): string {
+  const fetched = data.fetched_at
+    ? new Date(data.fetched_at).toLocaleString('zh-TW', { hour12: false })
+    : '未知';
+  const semOpts = [
+    ...data.semesters.map((s) => `<option value="${esc(s.short_label)}">${esc(s.label)}（${s.vendors.length} 家）</option>`),
+    `<option value="recent4">近 4 學期平均（近兩年綜合）</option>`,
+  ].join('');
+  return `
+    <nav class="crumb"><a href="#/">首頁查詢</a> › <span>臺北市記點排行</span></nav>
+    <section class="titlebar">
+      <h1>臺北市午餐團膳廠商平均缺失記點排行</h1>
+      <p class="muted">彙整自 ${ext(data.source_url, data.source)} ${LOGIN_BADGE}｜快照擷取時間：${esc(fetched)}（站內全量建置：${esc(fetchedAt(meta))}）</p>
+      <div class="callout">
+        <p><b>資料說明：</b>臺北市教育局「午餐記點查詢」系統位於校園單一簽入（SSO）後台，無法由 GitHub Actions 自動抓取，本站以本機登入後擷取之公開對照快照呈現（僅含全校平均統計，不含各校通報明細）。</p>
+        <p class="muted">評分與排行權重：<b>加權記點 ＝ 平均1校記小點 ＋ 3 × 平均1校記大點</b>；單學期無記點（0.0 / 0.0）代表該學期查無臺北市學校記點紀錄。</p>
+      </div>
+    </section>
+    <section>
+      <div class="filters">
+        <label>學期 <select id="dem-sem">${semOpts}</select></label>
+        <label>排序 <select id="dem-sort">
+          <option value="weighted">加權記點 高→低</option>
+          <option value="major">記大點 高→低</option>
+          <option value="minor">記小點 高→低</option>
+          <option value="schools">供餐學校數 高→低</option>
+          <option value="score">本站評分 低→高</option>
+        </select></label>
+        <label>篩選廠商 <input id="dem-q" type="search" placeholder="廠商名稱或統編"/></label>
+      </div>
+      <div id="dem-meta" class="count"></div>
+      <div class="table-wrap"><table class="tbl">
+        <thead><tr><th>#</th><th>廠商名稱</th><th class="r">本站評分</th><th class="r">臺北市供餐校數</th><th class="r">平均1校記小點</th><th class="r">平均1校記大點</th><th>更新日期</th></tr></thead>
+        <tbody id="dem-body"></tbody>
+      </table></div>
+    </section>`;
+}
+
+function mountTaipeiDemerits(data: TaipeiDemeritsDataset): void {
+  const semEl = document.getElementById('dem-sem') as HTMLSelectElement | null;
+  const sortEl = document.getElementById('dem-sort') as HTMLSelectElement | null;
+  const qEl = document.getElementById('dem-q') as HTMLInputElement | null;
+  const metaEl = document.getElementById('dem-meta') as HTMLElement | null;
+  const bodyEl = document.getElementById('dem-body') as HTMLElement | null;
+  if (!semEl || !sortEl || !qEl || !metaEl || !bodyEl) return;
+
+  type RowItem = {
+    name: string;
+    company_key: string | null;
+    ubn: string | null;
+    score: number | null;
+    taipei_schools: number;
+    minor_avg: number;
+    major_avg: number;
+    updated_at: string | null;
+    sem_count?: number;
+  };
+
+  const rowsForSelection = (): { desc: string; rows: RowItem[] } => {
+    const val = semEl.value;
+    if (val === 'recent4') {
+      const sems = data.semesters.slice(0, 4);
+      const agg = new Map<string, { item: RowItem; minSum: number; majSum: number; schSum: number; n: number }>();
+      for (const s of sems) {
+        for (const v of s.vendors) {
+          const cur = agg.get(v.name);
+          if (!cur) {
+            agg.set(v.name, {
+              item: { ...v, updated_at: v.updated_at },
+              minSum: v.minor_avg,
+              majSum: v.major_avg,
+              schSum: v.taipei_schools,
+              n: 1,
+            });
+          } else {
+            cur.minSum += v.minor_avg;
+            cur.majSum += v.major_avg;
+            cur.schSum += v.taipei_schools;
+            cur.n += 1;
+            if (v.updated_at && (!cur.item.updated_at || v.updated_at > cur.item.updated_at)) {
+              cur.item.updated_at = v.updated_at;
+            }
+          }
+        }
+      }
+      const list: RowItem[] = [...agg.values()].map(({ item, minSum, majSum, schSum, n }) => ({
+        ...item,
+        taipei_schools: Math.round(schSum / n),
+        minor_avg: Math.round((minSum / n) * 100) / 100,
+        major_avg: Math.round((majSum / n) * 100) / 100,
+        sem_count: n,
+      }));
+      return {
+        desc: `近 4 學期平均（${sems.map((s) => s.short_label).join('、')}）共 ${list.length} 家廠商`,
+        rows: list,
+      };
+    }
+    const sem = data.semesters.find((s) => s.short_label === val) ?? data.semesters[0];
+    if (!sem) return { desc: '無學期資料', rows: [] };
+    const nonzero = sem.vendors.filter((v) => v.minor_avg > 0 || v.major_avg > 0).length;
+    return {
+      desc: `${sem.label}（${sem.start_date ?? '—'} ～ ${sem.end_date ?? '—'}）：共 ${sem.vendors.length} 家廠商，其中 ${nonzero} 家有記點紀錄`,
+      rows: sem.vendors.map((v) => ({ ...v })),
+    };
+  };
+
+  const draw = () => {
+    const q = qEl.value.trim().toLowerCase();
+    const { desc, rows } = rowsForSelection();
+    const filtered = rows.filter((r) => !q || `${r.name}${r.ubn ?? ''}`.toLowerCase().includes(q));
+    const sortBy = sortEl.value;
+    const w = (r: RowItem) => r.minor_avg + 3 * r.major_avg;
+    filtered.sort((a, b) => {
+      if (sortBy === 'major') return (b.major_avg - a.major_avg) || (b.minor_avg - a.minor_avg) || (b.taipei_schools - a.taipei_schools);
+      if (sortBy === 'minor') return (b.minor_avg - a.minor_avg) || (b.major_avg - a.major_avg) || (b.taipei_schools - a.taipei_schools);
+      if (sortBy === 'schools') return (b.taipei_schools - a.taipei_schools) || (w(b) - w(a));
+      if (sortBy === 'score') return (a.score ?? 999) - (b.score ?? 999) || (w(b) - w(a));
+      return (w(b) - w(a)) || (b.taipei_schools - a.taipei_schools);
+    });
+    metaEl.textContent = `${desc}${q ? `；符合「${qEl.value.trim()}」共 ${filtered.length} 家` : ''}`;
+    bodyEl.innerHTML = filtered.length
+      ? filtered.map((r, i) => {
+          const nameCell = r.company_key
+            ? `<a href="#/company/${encodeURIComponent(r.company_key)}?section=demerits"><b>${esc(r.name)}</b></a>${r.ubn ? ` <span class="muted">(${esc(r.ubn)})</span>` : ''}`
+            : `${esc(r.name)} <span class="badge plain">未在雙北近60日供餐名單</span>`;
+          const minorCls = r.minor_avg >= 1.0 ? 'demerit-num-high' : '';
+          const majorCell = r.major_avg > 0
+            ? `<span class="badge demerit-major">${r.major_avg.toFixed(semEl.value === 'recent4' ? 2 : 1)}</span>`
+            : r.major_avg.toFixed(semEl.value === 'recent4' ? 2 : 1);
+          const minorTxt = r.minor_avg.toFixed(semEl.value === 'recent4' ? 2 : 1);
+          return `<tr>
+            <td class="muted">${i + 1}</td>
+            <td data-l="廠商名稱">${nameCell}${r.sem_count ? ` <span class="muted">(${r.sem_count}學期)</span>` : ''}</td>
+            <td class="r" data-l="本站評分">${scorePill(r.score)}</td>
+            <td class="r" data-l="臺北市供餐校數">${r.taipei_schools}</td>
+            <td class="r ${minorCls}" data-l="平均1校記小點"><b>${minorTxt}</b></td>
+            <td class="r" data-l="平均1校記大點">${majorCell}</td>
+            <td data-l="更新日期">${esc(r.updated_at ?? '—')}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="muted">沒有符合條件的廠商</td></tr>';
+  };
+  semEl.onchange = draw;
+  sortEl.onchange = draw;
+  qEl.oninput = draw;
+  draw();
+}
+
 /* ---------- ABOUT ---------- */
 function aboutView(meta: Meta): string {
   const rows = meta.sources.map((s) => `<tr>
-    <td data-l="來源">${esc(s.name)}</td>
+    <td data-l="來源">${esc(s.name)}${isLoginSource(s) ? ` ${LOGIN_BADGE}` : ''}</td>
     <td data-l="狀態"><span class="badge st-${s.status}">${STATUS_LABEL[s.status]}（${esc(s.status)}）</span></td>
     <td class="r" data-l="筆數">${s.record_count}</td>
     <td data-l="說明" class="muted">${esc(s.note)}</td>
@@ -972,7 +1206,7 @@ function aboutView(meta: Meta): string {
       <ul>
         <li><b>合規與資格（約 40 分）</b>：具有效的食藥署登錄字號、團膳廠商是否填報 HACCP、經濟部公司登記狀態是否正常（核准設立）。</li>
         <li><b>可追溯性（約 30 分）</b>：食材具「三章一Q」（CAS、有機、產銷履歷、食品追溯 QR Code）認證的比率、供應商統一編號有效比率、產地與批號填寫完整度。</li>
-        <li><b>公開紀錄訊號（30 分，從滿分扣除）</b>：近 24 個月已核實的違規、扣點、稽查不合格或食藥署不符合規定紀錄會扣分。</li>
+        <li><b>公開紀錄訊號（30 分，從滿分扣除）</b>：近 24 個月已核實的違規、扣點、稽查不合格或食藥署不符合規定紀錄會扣分；其中臺北市午餐記點依 <code>min(8, max(0.5, (平均小點 + 3 × 平均大點) × 2.5))</code> 每學期扣分（零記點不扣分）。</li>
       </ul>
       <p>色彩：<span class="pill good">≥ 80 良好</span> <span class="pill mid">60–79 普通</span> <span class="pill bad">&lt; 60 需留意</span> <span class="pill na">校內廚房不評分</span></p>
       <p>學校自立廚房不是商業廠商，<b>不計算分數</b>，僅顯示其食材可追溯資料。</p>
@@ -981,12 +1215,20 @@ function aboutView(meta: Meta): string {
       <p class="muted">以下表格由最新一次資料更新即時產生。「無法取得」表示該來源本次沒有資料，<b>不代表廠商沒有紀錄</b>。</p>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>來源</th><th>狀態</th><th class="r">筆數</th><th>說明</th><th>連結</th></tr></thead><tbody>${rows}</tbody></table></div>
 
+      <h2>需手動抓取或無法自動抓取之來源現況</h2>
+      <ul>
+        <li><b>臺北市午餐記點查詢（eatingright.tp.edu.tw/checkpo）</b>：須透過臺北市校園單一簽入（<code>ldap.tp.edu.tw</code>）登入，GitHub Actions 無法自動取得。本站已納入手動登入後擷取之各學期統計快照，並提供 <code>scripts/fetch_taipei_checkpo.py</code> 於本機更新。</li>
+        <li><b>臺北市食品抽驗不合格清冊（data.taipei）</b>：開放資料僅上架至 112–113 年度；114–115 年度最新專案抽驗目前僅公布於臺北市衛生局新聞稿附件（PDF/ODS），尚無結構化 API。</li>
+        <li><b>臺北市食藥粧網路地圖（iMAP）</b>：<code>imap.health.gov.taipei</code> 實測無回應（ERR_EMPTY_RESPONSE），目前無法抓取。</li>
+        <li><b>新北市食材登錄／食品抽驗（data.ntpc.gov.tw）</b>：<code>foodtracer.health.ntpc.gov.tw</code> 顯示「系統維護暨暫停服務」；新北市開放資料僅為網頁／PDF 索引，無結構化廠商明細與中央餐廚記點開放資料。</li>
+      </ul>
+
       <h2>臺北市與新北市開放資料差異</h2>
       <ul>
-        <li><b>臺北市</b>：有「學校午餐營養探索樂園」公布廠商缺失與扣點紀錄，以及臺北市資料大平臺的食品抽驗／稽查資料。</li>
-        <li><b>新北市</b>：食品抽驗資料需透過新北市政府資料開放平臺取得，格式與更新頻率與臺北市不同，涵蓋度可能較低。</li>
+        <li><b>臺北市</b>：透過手動 SSO 快照納入「學校午餐記點查詢」7 學期團膳平均記點數據，並納入臺北市資料大平臺的食品抽驗與餐飲衛生分級（GHP）資料。</li>
+        <li><b>新北市</b>：缺乏公開的中央餐廚記點彙整與結構化食品抽驗明細，涵蓋度較低。</li>
         <li>兩市的紀錄涵蓋度不同，因此同分的廠商在兩市的「公開紀錄訊號」意義並不完全相同。</li>
-        <li>比對方式：優先用統一編號；若僅能以名稱完全比對，頁面會明確標示「名稱完全比對（非統編）」，僅供參考。</li>
+        <li>比對方式：優先用統一編號；若僅能以名稱完全比對（或團膳主體名稱比對），頁面會明確標示比對方式，僅供參考。</li>
       </ul>
 
       <h2>免責聲明</h2>

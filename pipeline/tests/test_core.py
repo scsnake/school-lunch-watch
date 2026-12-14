@@ -4,10 +4,27 @@ from pipeline.aggregate import (aggregate_ingredients, build_kitchen_school_inde
                                 build_supplier_reverse_index, served_schools, supplier_key)
 from pipeline.enrich import parse_g0v_company, parse_pcc_records, shared_links
 from pipeline.moe import is_3q1c
-from pipeline.records import match_records, normalize_rows, rows_from_text, index_records, SourceResult
+from pipeline.records import (
+    SourceResult,
+    demerit_deduction,
+    fetch_eatingright,
+    index_records,
+    match_records,
+    match_taipei_checkpo,
+    normalize_rows,
+    rows_from_text,
+    taipei_checkpo_records,
+)
 from pipeline.score import moea_active, recent_flags, score_company
-from pipeline.util import (is_valid_fda_id, norm_name, normalize_ubn, parse_date, truthy_text,
-                           ubn_checksum_ok)
+from pipeline.util import (
+    caterer_base_name,
+    is_valid_fda_id,
+    norm_name,
+    normalize_ubn,
+    parse_date,
+    truthy_text,
+    ubn_checksum_ok,
+)
 
 TODAY = date(2026, 12, 11)
 
@@ -208,3 +225,56 @@ def test_haccp_verified_by_tfda_when_platform_empty():
     assert "食藥署" in [x for x in r["score_breakdown"] if x["label"] == "HACCP"][0]["detail"]
     r2 = score_company(_caterer(haccp="", hygiene=match_hygiene(None, ["x"], [])), [], TODAY)
     assert r2["score"] == 85
+
+
+def test_taipei_checkpo_matching_and_scoring():
+    assert caterer_base_name("中原食品工業開發股份有限公司(北市南湖國小)") == "中原食品工業開發"
+    assert caterer_base_name("上將食品有限公司") == "上將食品"
+    assert demerit_deduction(0.0, 0.0) == 0.0
+    assert demerit_deduction(0.1, 0.0) == 0.5
+    assert demerit_deduction(0.3, 0.3) == 3.0
+    assert demerit_deduction(2.0, 1.0) == 8.0
+
+    snap = {
+        "fetched_at": "2026-12-14T13:40:07+00:00",
+        "semesters": [
+            {
+                "id": 11,
+                "academic_year": 115,
+                "semester": 1,
+                "label": "115學年度 第1學期",
+                "short_label": "115-1",
+                "start_date": "2026-08-31",
+                "end_date": "2027-01-20",
+                "vendors": [
+                    {"name": "宏遠國際餐飲股份有限公司", "taipei_schools": 33, "minor_avg": 0.3, "major_avg": 0.3, "updated_at": "2026-11-30"},
+                    {"name": "中原食品工業開發股份有限公司", "taipei_schools": 17, "minor_avg": 0.1, "major_avg": 0.0, "updated_at": None},
+                    {"name": "百原食品有限公司", "taipei_schools": 1, "minor_avg": 0.0, "major_avg": 0.0, "updated_at": None},
+                ],
+            }
+        ],
+    }
+
+    # Exact match for caterer
+    m1 = match_taipei_checkpo(snap, ["宏遠國際餐飲股份有限公司"], is_caterer=True)
+    assert m1 is not None and m1["match"] == "name_exact" and m1["latest"]["major_avg"] == 0.3
+    recs1 = taipei_checkpo_records(m1, TODAY)
+    assert len(recs1) == 1 and recs1[0]["points"] == 3.0 and recs1[0]["verified"]
+    assert score_company(_caterer(), recs1, TODAY)["score"] == 97
+
+    # Base-name match with school suffix & date clamp when updated_at is missing and end_date > today
+    m2 = match_taipei_checkpo(snap, ["中原食品工業開發股份有限公司(北市南湖國小)"], is_caterer=True)
+    assert m2 is not None and m2["match"] == "name_base"
+    recs2 = taipei_checkpo_records(m2, TODAY)
+    assert recs2[0]["date"] == TODAY.isoformat() and recs2[0]["points"] == 0.5
+
+    # Zero demerits produce no deduction records
+    m3 = match_taipei_checkpo(snap, ["百原食品有限公司"], is_caterer=True)
+    assert m3 is not None and taipei_checkpo_records(m3, TODAY) == []
+
+    # Supplier-only companies must never match
+    assert match_taipei_checkpo(snap, ["宏遠國際餐飲股份有限公司"], is_caterer=False) is None
+
+    # Login-required source metadata flag
+    er_meta = fetch_eatingright(None).meta()  # type: ignore[arg-type]
+    assert er_meta["requires_login"] is True

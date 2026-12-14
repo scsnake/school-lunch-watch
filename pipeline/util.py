@@ -72,6 +72,15 @@ def norm_name(value) -> str:
     return s.lower()
 
 
+def caterer_base_name(value) -> str:
+    """Normalize a caterer name stripping school-site suffixes and 有限公司/股份有限公司."""
+    if not value:
+        return ""
+    s = re.sub(r"[（(][^()（）]*[）)]\s*$", "", str(value).strip())
+    n = norm_name(s)
+    return re.sub(r"(?:股份有限公司|有限公司)$", "", n)
+
+
 def norm_address(value) -> str:
     if not value:
         return ""

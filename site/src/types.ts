@@ -7,6 +7,7 @@ export interface Source {
   status: SourceStatus;
   record_count: number;
   note: string;
+  requires_login?: boolean;
 }
 
 export interface Meta {
@@ -27,6 +28,61 @@ export interface Meta {
 
 export type Role = 'caterer' | 'supplier' | 'school_kitchen';
 
+export interface DemeritLatest {
+  short_label: string;
+  label: string;
+  taipei_schools: number;
+  minor_avg: number;
+  major_avg: number;
+  updated_at: string | null;
+}
+
+export interface DemeritSemesterRow extends DemeritLatest {
+  id: number | null;
+  academic_year: number;
+  semester: number;
+  start_date: string | null;
+  end_date: string | null;
+}
+
+export interface CompanyTaipeiDemerits {
+  vendor_name: string;
+  match: string;
+  fetched_at: string | null;
+  latest: DemeritSemesterRow | null;
+  semesters: DemeritSemesterRow[];
+}
+
+export interface TaipeiDemeritVendor {
+  name: string;
+  taipei_schools: number;
+  minor_avg: number;
+  major_avg: number;
+  updated_at: string | null;
+  company_key: string | null;
+  ubn: string | null;
+  score: number | null;
+  match: string | null;
+}
+
+export interface TaipeiDemeritSemester {
+  id: number | null;
+  academic_year: number;
+  semester: number;
+  label: string;
+  short_label: string;
+  start_date: string | null;
+  end_date: string | null;
+  vendors: TaipeiDemeritVendor[];
+}
+
+export interface TaipeiDemeritsDataset {
+  source: string;
+  source_url: string;
+  fetched_at: string | null;
+  semesters: TaipeiDemeritSemester[];
+}
+
 export interface SchoolIdx {
   school_id: number;
   name: string;
@@ -35,7 +91,7 @@ export interface SchoolIdx {
   level?: string; // 國小 | 國中 | 高中職
   kitchen_mode: string; // 團膳 | 自立廚房 | 混合 | 未知
   crawled?: boolean;
-  caterers: { key: string; name: string; score: number | null; has_flags: boolean; news_count?: number }[];
+  caterers: { key: string; name: string; score: number | null; has_flags: boolean; news_count?: number; demerit_latest?: DemeritLatest | null }[];
   supplier_count: number;
   cert_rate: number | null;
   avg_caterer_score: number | null;
@@ -56,6 +112,7 @@ export interface CompanyIdx {
   flag_count: number;
   news_count?: number;
   cert_rate: number | null;
+  demerit_latest?: DemeritLatest | null;
 }
 
 export interface Caterer {
@@ -68,6 +125,7 @@ export interface Caterer {
   score: number | null;
   has_flags: boolean;
   news_count?: number;
+  demerit_latest?: DemeritLatest | null;
   haccp: boolean | null;
   fda_id: string | null;
   serving_days: number;
@@ -222,6 +280,7 @@ export interface Company {
   flag_count: number;
   news_count?: number;
   news?: NewsItem[];
+  taipei_demerits?: CompanyTaipeiDemerits | null;
   records: RecordItem[];
   pcc_tenders: Tender[];
   shared_links: SharedLink[];
